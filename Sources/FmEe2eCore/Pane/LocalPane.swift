@@ -387,6 +387,7 @@ func editInTerminal(_ app: App, _ path: String, workingDirectory: String, frame:
     ["-c", "\(editor == nil || editor!.isEmpty ? "vim" : editor!) \"$0\"", path],
     workingDirectory: workingDirectory,
     frame: frame,
+    editor: true,
     waitAfterExit: { _ in false }
   )
 }

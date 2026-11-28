@@ -18,13 +18,17 @@ let package = Package(
     .package(url: "https://github.com/jpsim/Yams.git", from: "6.2.2"),
   ],
   targets: [
+    // UML（PlantUML の書き方）を読んで描く。AppKit だけを使い、ほかのパッケージにも FmEe2eCore にもよらない。
+    // 一覧を作るときに裏のスレッドでも読むので、メインアクターに縛らない。
+    .target(name: "FmEe2eUml"),
     .target(
       name: "FmEe2eCore",
-      dependencies: [.product(name: "Markdown", package: "swift-markdown"), .product(name: "Yams", package: "Yams")],
+      dependencies: ["FmEe2eUml", .product(name: "Markdown", package: "swift-markdown"), .product(name: "Yams", package: "Yams")],
       swiftSettings: settings
     ),
     .executableTarget(name: "fm-ee2e", dependencies: ["FmEe2eCore"], swiftSettings: settings),
     .testTarget(name: "FmEe2eCoreTests", dependencies: ["FmEe2eCore"], swiftSettings: settings),
+    .testTarget(name: "FmEe2eUmlTests", dependencies: ["FmEe2eUml"]),
   ],
   swiftLanguageModes: [.v5]
 )

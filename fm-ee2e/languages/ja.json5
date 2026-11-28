@@ -184,6 +184,8 @@
       window: "ウインドウ",
       minimize: "しまう",
       close: "閉じる",
+      filer: "Filer",
+      uml: "UML",
     },
   },
   // 外部コマンド
@@ -967,5 +969,38 @@
     no_git: "接続先に git がありません。",
     no_local_git: "有効な Git が未導入です。",
     not_repository: "git 管理されていないフォルダーです。",
+  },
+  uml_pane: {
+    // UML の窓の案内と、一覧の図の種類
+    not_repository: "git 管理されていないフォルダーです。",
+    no_uml: "リポジトリの一番上に .uml フォルダーがありません。",
+    empty: ".uml フォルダーに図（.puml）がありません。",
+    local_only: "UML は、左の窓がローカルのときに使えます。",
+    kind: {
+      sequence: "シーケンス",
+      class: "クラス",
+    },
+  },
+  uml_window: {
+    // 図を出す窓
+    title: "UML — {name}",
+    section: {
+      class: "クラス図",
+      sequence: "シーケンス図",
+      unread: "読めないファイル",
+    },
+    choose: "左の一覧で図を選び、Enter で表示します。",
+    read_failed: "図を読めません: {error}",
+    keys: "↑↓ 選ぶ  Enter 表示  Tab 一覧/図  Backspace 戻る  +/- 拡大・縮小  0 幅に合わせる",
+    keys_class: "↑↓←→ クラス  Enter・クリック・E コードを開く  Shift+矢印 動かす  Backspace 戻る  +/- 拡大・縮小  0 幅に合わせる",
+    keys_sequence: "←→ 参加者  Enter・クリック クラス図へ  E コードを開く  Shift+←→ 横に動かす  Backspace 戻る  +/- 拡大・縮小  0 幅に合わせる",
+    selected: "{name} → クラス {count} 件",
+    no_link: "「{name}」に対応するクラスが、クラス図にありません。",
+    choose_link: "どのクラス図に移りますか（↑↓ Enter、Esc でやめる）",
+    no_file_link: "「{name}」にコードのリンク（[[パス]]）がありません。",
+    file_missing: "リポジトリに {path} がありません。",
+    no_local_tab: "左の窓にローカルのタブがないので、コードを開けません。",
+    main_busy: "メインの窓が操作の途中なので、コードを開けません。",
+    unsupported: "未対応の行: {count}",
   },
 }

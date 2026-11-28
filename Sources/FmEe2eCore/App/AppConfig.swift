@@ -20,7 +20,7 @@ import AppKit
 struct AppConfig {
   init(
     language: String = "ja",
-    rightTabs: [RightMode] = RightMode.allCases,
+    rightTabs: [RightMode] = RightMode.defaults,
     leftTabs: [LeftMode] = LeftMode.allCases,
     appearance: Appearance = .standard,
     yenToBackslash: Bool = true
@@ -56,6 +56,7 @@ struct AppConfig {
     ("container", .container),
     ("icloud", .icloud),
     ("google_drive", .drive),
+    ("uml", .uml),
   ]
 
   /// 設定ファイルでの左のタブの名前（書く順）。
@@ -107,7 +108,7 @@ struct AppConfig {
     }
     return AppConfig(
       language: language,
-      rightTabs: try parseTabs(root["right_tabs"], "right_tabs", tabNames),
+      rightTabs: try parseTabs(root["right_tabs"], "right_tabs", tabNames, optIn: RightMode.optIn),
       leftTabs: try leftTabs(root["left_tabs"]),
       appearance: appearance,
       yenToBackslash: yenToBackslash
@@ -123,16 +124,17 @@ struct AppConfig {
 
   /// right_tabs・left_tabs を読む。使うタブを、切り替える順に並べたもの。
   /// 0（false）は使わない。1 以上は小さい順で、同じ数なら [names] の順。true と書かなかったタブは [names] の順の数。
-  private static func parseTabs<Mode: Hashable>(_ value: Any?, _ key: String, _ names: [(String, Mode)]) throws -> [Mode] {
+  /// [optIn] のタブは、書かなければ使わない。
+  private static func parseTabs<Mode: Hashable>(_ value: Any?, _ key: String, _ names: [(String, Mode)], optIn: Set<Mode> = []) throws -> [Mode] {
     let order = names.map(\.1)
     guard let value, !(value is NSNull) else {
-      return order
+      return order.filter { !optIn.contains($0) }
     }
     guard let entries = value as? [String: Any] else {
       throw ConfigFormatError(tr("app_config.tabs_not_object", ["name": key]))
     }
     var ranks: [Mode: Int] = [:]
-    for (index, mode) in order.enumerated() { ranks[mode] = index + 1 }
+    for (index, mode) in order.enumerated() { ranks[mode] = optIn.contains(mode) ? 0 : index + 1 }
     for (tab, value) in entries {
       guard let mode = names.first(where: { $0.0 == tab })?.1 else {
         throw unknownKey(key, tab, names.map(\.0))
@@ -141,7 +143,7 @@ struct AppConfig {
         throw ConfigFormatError(tr("app_config.tabs_bad_value", ["name": key, "key": tab]))
       }
       if CFGetTypeID(number) == CFBooleanGetTypeID() {
-        if !number.boolValue { ranks[mode] = 0 }
+        ranks[mode] = number.boolValue ? order.firstIndex(of: mode)! + 1 : 0
         continue
       }
       guard number.doubleValue >= 0, number.doubleValue == number.doubleValue.rounded(), number.doubleValue <= Double(Int32.max) else {

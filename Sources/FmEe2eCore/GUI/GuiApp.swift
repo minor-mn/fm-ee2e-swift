@@ -22,7 +22,14 @@ public func runFmEe2eGUI() -> Never {
 }
 
 /// 窓を作り、メイン画面を出す。
-private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+/// ウインドウのメニューの、出し分ける項目の印。
+private enum WindowMenuTag {
+  static let filer = 1
+  static let uml = 2
+  static let separator = 3
+}
+
+private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
   private var window: NSWindow?
 
   /// 終了する（⌘Q・窓を閉じる・メニューや Dock の終了）。
@@ -175,6 +182,44 @@ private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
 
   func windowDidResignKey(_ notification: Notification) { host?.view?.needsDisplay = true }
 
+  /// ファイラー（メインの窓）を前に出す（ウインドウのメニュー）。
+  @objc func showFiler(_ sender: Any?) {
+    window?.makeKeyAndOrderFront(nil)
+  }
+
+  /// 最後に使った UML の窓を前に出す（ウインドウのメニュー）。
+  @objc func showUml(_ sender: Any?) {
+    _ = UmlWindows.shared.showLast()
+  }
+
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    switch item.action {
+    case #selector(showUml(_:)): UmlWindows.shared.hasWindow
+    case #selector(showFiler(_:)): window != nil
+    default: true
+    }
+  }
+
+  /// ウインドウのメニューを開くとき。UML の窓がなければ Filer・UML（と区切り）を隠し、前にある方に印を付ける。
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    let shown = UmlWindows.shared.hasWindow
+    let front = NSApp.keyWindow ?? NSApp.mainWindow
+    for item in menu.items {
+      switch item.tag {
+      case WindowMenuTag.filer:
+        item.isHidden = !shown
+        item.state = front === window ? .on : .off
+      case WindowMenuTag.uml:
+        item.isHidden = !shown
+        item.state = front != nil && front !== window && UmlWindows.shared.owns(front!) ? .on : .off
+      case WindowMenuTag.separator:
+        item.isHidden = !shown
+      default:
+        break
+      }
+    }
+  }
+
   /// このアプリをもう1つ起動して、新しい窓を開く（メニューの「fm-ee2e-swift を開く」・⌘S）。
   @objc func openNewInstance(_ sender: Any?) {
     let bundle = Bundle.main.bundleURL
@@ -227,13 +272,30 @@ private func makeMainMenu() -> NSMenu {
       item(tr("gui_app.menu.zoom_reset"), #selector(GridView.zoomReset(_:)), "0"),
     ]
   )
-  submenu(
-    tr("gui_app.menu.window"),
-    [
-      item(tr("gui_app.menu.minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
-      item(tr("gui_app.menu.close"), #selector(NSWindow.performClose(_:)), "w"),
-    ]
-  )
+  // Filer・UML は、UML の窓を開いているときだけ出し、前にある方に印を付ける（開くたびに [GuiAppDelegate.menuNeedsUpdate] で決める）。
+  let filer = item(tr("gui_app.menu.filer"), #selector(GuiAppDelegate.showFiler(_:)), "")
+  filer.tag = WindowMenuTag.filer
+  let uml = item(tr("gui_app.menu.uml"), #selector(GuiAppDelegate.showUml(_:)), "")
+  uml.tag = WindowMenuTag.uml
+  let separator = NSMenuItem.separator()
+  separator.tag = WindowMenuTag.separator
+  let windowItems = [
+    filer, uml, separator,
+    item(tr("gui_app.menu.minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
+    item(tr("gui_app.menu.close"), #selector(NSWindow.performClose(_:)), "w"),
+  ]
+  // 印の分を、どの項目も先に空けておく（印のない項目には、印と同じ幅の何も描かない絵を付ける）。
+  // 印の幅は、印を付けたときに広がるメニューの幅から測る。
+  let probe = NSMenu()
+  probe.addItem(NSMenuItem(title: "x", action: nil, keyEquivalent: ""))
+  let plainWidth = probe.size.width
+  probe.items[0].state = .on
+  let blank = NSImage(size: NSSize(width: max(1, probe.size.width - plainWidth - 1), height: 1))
+  for child in windowItems where !child.isSeparatorItem {
+    child.offStateImage = blank
+  }
+  submenu(tr("gui_app.menu.window"), windowItems)
+  main.items.last?.submenu?.delegate = NSApp.delegate as? NSMenuDelegate
   return main
 }
 

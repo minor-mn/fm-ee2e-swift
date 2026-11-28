@@ -182,6 +182,7 @@ nonisolated enum ThemeKey: String, Sendable, CaseIterable {
   case git
   case icloud
   case drive = "google_drive"
+  case uml
 }
 
 /// 設定ファイルの appearance。

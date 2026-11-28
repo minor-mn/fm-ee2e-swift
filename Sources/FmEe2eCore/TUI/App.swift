@@ -30,6 +30,12 @@ final class App {
 
   var hasModal: Bool { !modals.isEmpty }
 
+  /// 一番上に開いているダイアログ。
+  var topModal: View? { modals.last }
+
+  /// 開いているダイアログの数。
+  var modalCount: Int { modals.count }
+
   /// 選んでいる窓のタブの見た目。枠の中の端末（[TerminalModal]）はこの見た目で描く。
   var activeTheme = ThemeKey.defaults
 

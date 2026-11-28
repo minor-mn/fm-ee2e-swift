@@ -144,7 +144,18 @@ func applyName(_ pane: Pane, _ name: String?, _ apply: (String) async throws -> 
 }
 
 /// 右の窓に出すもの（Tab で切り替える）。並びは既定の切り替え順（設定ファイルの right_tabs で変えられる）。
-enum RightMode: CaseIterable { case local, ssh, git, container, icloud, drive }
+enum RightMode: CaseIterable {
+  case local, ssh, git, container, icloud, drive
+
+  /// UML。設定ファイルの right_tabs に書いたときだけ使う（[optIn]）。
+  case uml
+
+  /// 設定ファイルの right_tabs に書かなければ使わないタブ。
+  static let optIn: Set<RightMode> = [.uml]
+
+  /// 設定ファイルがないとき・right_tabs を書いていないときに使うタブ。
+  static var defaults: [RightMode] { allCases.filter { !optIn.contains($0) } }
+}
 
 /// 左の窓に出すもの（Shift+Tab で切り替える）。
 enum LeftMode: CaseIterable { case local, ssh, container }

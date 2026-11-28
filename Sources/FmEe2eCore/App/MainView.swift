@@ -1,3 +1,5 @@
+import Foundation
+
 /// FD風の2画面。左はローカル・SSH・Container（Shift+Tab で切り替える）、
 /// 右はローカル・SSH・git status・Container・iCloud Drive・Google Drive（Tab で切り替える）。
 /// 左右の窓に出すタブと順番は設定ファイル（[AppConfig] の left_tabs・right_tabs）で選び、0 のタブは使わない（確かめもしない）。
@@ -15,6 +17,7 @@ final class MainView: View, Workspace {
     containerLeft = ContainerPane(app, client: containerClient)
     noTab = NoTabPane(app, ["main_view.no_tab.title", "main_view.no_tab.hint"])
     gitChecking = NoTabPane(app, ["main_view.git_checking"])
+    umlPane = UmlPane(app)
     rightMode = Self.startMode(config)
     leftMode = config.leftTabs[0]
     preview = PreviewOverlay(app)
@@ -74,9 +77,7 @@ final class MainView: View, Workspace {
     let modes = rightModes
     if !modes.contains(rightMode), let first = modes.first {
       rightMode = modes.contains(.local) ? .local : first
-      if showGit {
-        Task { await showGitPane() }
-      }
+      followLeft()
     }
     app.requestRender()
   }
@@ -116,7 +117,29 @@ final class MainView: View, Workspace {
     if showGit {
       await showGitPane()
     }
+    if showUml {
+      await showUmlPane()
+    }
     app.requestRender()
+  }
+
+  /// 右の窓に Git・UML を出していれば、左の窓のフォルダーに合わせて読み直す（待たない）。
+  private func followLeft() {
+    if showGit {
+      Task { await showGitPane() }
+    }
+    if showUml {
+      Task { await showUmlPane() }
+    }
+  }
+
+  /// UML の窓に、左の窓のフォルダーのリポジトリの図を出す。左がローカルのときだけ。
+  private func showUmlPane() async {
+    if leftMode == .local {
+      await umlPane.show(local.dir)
+    } else {
+      await umlPane.showNotice([tr("uml_pane.local_only")])
+    }
   }
 
   /// git の窓に、左の窓のフォルダーのリポジトリを出す。左が SSH・Container なら接続先（コンテナの中）のリポジトリ。
@@ -163,6 +186,12 @@ final class MainView: View, Workspace {
 
   /// 右の窓に git を出している。
   var showGit: Bool { rightMode == .git && gitPane != nil && !rightTransfers }
+
+  /// UML の窓（right_tabs に uml を書いたときだけ出す）。
+  let umlPane: UmlPane
+
+  /// 右の窓に UML を出している。
+  var showUml: Bool { rightMode == .uml && uses(.uml) && !rightTransfers }
 
   // ---- 転送タブ ----
 
@@ -239,9 +268,7 @@ final class MainView: View, Workspace {
   func leaveTransfers() {
     if rightActive {
       rightTransfers = false
-      if showGit {
-        Task { await showGitPane() }
-      }
+      followLeft()
     } else {
       leftTransfers = false
     }
@@ -303,6 +330,7 @@ final class MainView: View, Workspace {
     case .drive: return drive
     case .icloud: return icloud
     case .local: return localRight
+    case .uml: return umlPane
     }
   }
 
@@ -310,7 +338,7 @@ final class MainView: View, Workspace {
 
   /// すべての窓。
   private var panes: [Pane] {
-    [local, sshLeft, containerLeft, drive] + (gitPane.map { [$0] } ?? []) + [ssh, container, icloud, localRight]
+    [local, sshLeft, containerLeft, drive] + (gitPane.map { [$0] } ?? []) + [ssh, container, icloud, localRight, umlPane]
       + (transfersPane.map { [$0] } ?? [])
   }
 
@@ -618,9 +646,7 @@ final class MainView: View, Workspace {
       } else {
         rightTransfers = true
       }
-      if showGit {
-        Task { await showGitPane() }
-      }
+      followLeft()
       if rightMode == .container && !rightTransfers { run { await self.container.load() } }
       app.requestRender()
     case "backTab":
@@ -743,9 +769,7 @@ final class MainView: View, Workspace {
       if rightMode == .container { await container.refreshContext() }
       if leftMode == .container { await containerLeft.refreshContext() }
       busy = false
-      if showGit {
-        Task { await showGitPane() }
-      }
+      followLeft()
       syncRightSsh()
       app.requestRender()
     }
@@ -783,9 +807,7 @@ final class MainView: View, Workspace {
     if !modes.contains(rightMode) && !modes.isEmpty {
       rightMode = modes.contains(.local) ? .local : modes[0]
     }
-    if showGit {
-      Task { await showGitPane() }
-    }
+    followLeft()
     syncRightSsh()
     app.requestRender()
   }
@@ -819,6 +841,54 @@ final class MainView: View, Workspace {
     }
     clip = next
     pane.marks.clear()
+  }
+
+  /// UML の窓から [path] を開く。メインの窓を前に出し、左の窓をローカルにしてそのフォルダーへ移る。
+  /// ファイルならカーソルを合わせてエディタで開き、フォルダーならそのフォルダーを開く。
+  /// エディタを開いていれば、それを閉じてから開く（保存していない変更は残らない）。
+  /// 開けないとき（左にローカルのタブがない・エディタ以外の操作の途中）は、理由を返す。開いたら nil。
+  func openFromUml(_ path: String) -> String? {
+    guard config.leftTabs.contains(.local) else {
+      return tr("uml_window.no_local_tab")
+    }
+    if let editor = app.topModal as? TerminalModal, editor.isEditor, app.modalCount == 1 {
+      Task {
+        await editor.hangUp()
+        // エディタを開いていた操作が終わる（busy が戻る）のを待つ。
+        for _ in 0..<50 where busy || app.hasModal {
+          await delay(milliseconds: 50)
+        }
+        if busy || app.hasModal {
+          app.showStatus(tr("uml_window.main_busy"))
+          return
+        }
+        openNow(path)
+      }
+      return nil
+    }
+    if busy || app.hasModal {
+      return tr("uml_window.main_busy")
+    }
+    openNow(path)
+    return nil
+  }
+
+  /// [openFromUml] の、開ける状態になってからの分。
+  private func openNow(_ path: String) {
+    (app.host as? GuiHost)?.view?.window?.makeKeyAndOrderFront(nil)
+    leftTransfers = false
+    leftMode = .local
+    rightActive = false
+    var isDir: ObjCBool = false
+    FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+    run {
+      if isDir.boolValue {
+        await self.local.goToDir(path)
+      } else {
+        await self.local.goToDir(p.dirname(path), focus: p.basename(path))
+        await self.local.editFile(path)
+      }
+    }
   }
 
   func reloadAll() async {
