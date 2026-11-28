@@ -184,6 +184,8 @@
       window: "Window",
       minimize: "Minimize",
       close: "Close",
+      filer: "Filer",
+      uml: "UML",
     },
   },
   // External commands
@@ -967,5 +969,38 @@
     no_git: "The host has no git.",
     no_local_git: "No working Git is installed.",
     not_repository: "This folder isn’t under git.",
+  },
+  uml_pane: {
+    // UML pane hints and diagram kinds in the list
+    not_repository: "This folder isn’t under git.",
+    no_uml: "The repository has no .uml folder at its top.",
+    empty: "The .uml folder has no diagrams (.puml).",
+    local_only: "UML works when the left pane is local.",
+    kind: {
+      sequence: "sequence",
+      class: "class",
+    },
+  },
+  uml_window: {
+    // Diagram window
+    title: "UML — {name}",
+    section: {
+      class: "Class diagrams",
+      sequence: "Sequence diagrams",
+      unread: "Unreadable files",
+    },
+    choose: "Pick a diagram on the left and press Enter.",
+    read_failed: "Can’t read the diagram: {error}",
+    keys: "↑↓ select  Enter show  Tab list/diagram  Backspace back  +/- zoom  0 fit width",
+    keys_class: "↑↓←→ class  Enter/click/E open code  Shift+arrows scroll  Backspace back  +/- zoom  0 fit width",
+    keys_sequence: "←→ participant  Enter/click to class diagram  E open code  Shift+←→ scroll  Backspace back  +/- zoom  0 fit width",
+    selected: "{name} → {count} classes",
+    no_link: "No class diagram has a class for “{name}”.",
+    choose_link: "Which class diagram? (↑↓ Enter, Esc to cancel)",
+    no_file_link: "“{name}” has no code link ([[path]]).",
+    file_missing: "{path} isn’t in the repository.",
+    no_local_tab: "Can’t open code: the left pane has no local tab.",
+    main_busy: "Can’t open code: the main window is in the middle of something.",
+    unsupported: "Unsupported lines: {count}",
   },
 }

@@ -11,6 +11,7 @@ func runInTerminal(
   _ args: [String],
   workingDirectory: String? = nil,
   frame: ModalFrame = .panel,
+  editor: Bool = false,
   waitAfterExit: @escaping (_ exitCode: Int) -> Bool = { _ in true }
 ) async -> Int {
   final class Failure {
@@ -19,6 +20,7 @@ func runInTerminal(
   let failure = Failure()
   let code = await app.showModal { (close: @escaping (Int) -> Void) -> View in
     let modal = TerminalModal(app, title, close, frame: frame, waitAfterExit: waitAfterExit)
+    modal.isEditor = editor
     // 枠を出してから始める。
     Task {
       do {
@@ -148,6 +150,16 @@ final class TerminalModal: Modal, SelectionSource {
   func abort() {
     release()
     close(255)
+  }
+
+  /// エディタ（[editInTerminal]）を動かしている枠。
+  var isEditor = false
+
+  /// 動いているプログラムに、端末を閉じたときと同じ合図（SIGHUP）を送って終わらせ、枠を閉じる。
+  func hangUp() async {
+    await session?.close()
+    release()
+    close(exitCode ?? 129)
   }
 
   private func ended(_ code: Int) {
