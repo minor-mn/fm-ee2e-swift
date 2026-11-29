@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// 変換先のフォーマット。[name] は拡張子（「.」なし）を兼ねる。
 struct FormatTarget {
@@ -22,7 +24,8 @@ func locateConverters() {
     if !path.contains("/") {
       return
     }
-    for source in sources {
+    // 同じフォーマットへの変換は足さない（wav から wav、aif から aiff など）。
+    for source in sources where (formatAliases[source] ?? source) != target {
       table[source, default: []].append(FormatTarget(name: target) { from, to in try await runOrThrow(path, arguments(from, to)) })
     }
   }
@@ -32,11 +35,44 @@ func locateConverters() {
   add("dwebp", ["webp"], "png") { ["-quiet", $0, "-o", $1] }
   // JPEG は劣化ありなので、画質を高くする（-q:v は 2 が高画質、既定はかなり粗い）。先があれば上書きしない（-n）。
   add("ffmpeg", ["webp"], "jpg") { ["-nostdin", "-loglevel", "error", "-n", "-i", $0, "-q:v", "2", $1] }
+  // 音声と動画は macOS 標準の afconvert（音声）と avconvert（動画）で変換する。動画からの音声への変換は、音声だけを取り出す。
+  let videos = ["mov", "mp4", "m4v"]
+  let sounds = ["wav", "aif", "aiff", "aifc", "caf", "m4a", "m4b", "mp3", "aac", "flac", "au", "snd"] + videos
+  // PCM は 24bit にして劣化させない。AAC は最高画質の VBR（固定ビットレートだと、低いサンプリングレートで失敗する）。
+  add("afconvert", sounds, "wav") { ["-f", "WAVE", "-d", "LEI24", $0, $1] }
+  add("afconvert", sounds, "aiff") { ["-f", "AIFF", "-d", "BEI24", $0, $1] }
+  add("afconvert", sounds, "flac") { ["-f", "flac", "-d", "flac", $0, $1] }
+  add("afconvert", sounds, "m4a") { ["-f", "m4af", "-d", "aac", "-s", "3", "-u", "vbrq", "127", $0, $1] }
+  // macOS 標準では MP3 に書けないので ffmpeg を使う（-q:a 0 が最高画質の VBR）。
+  add("ffmpeg", sounds, "mp3") { ["-nostdin", "-loglevel", "error", "-n", "-i", $0, "-vn", "-codec:a", "libmp3lame", "-q:a", "0", $1] }
+  for target in videos {
+    add("avconvert", videos, target) { ["--source", $0, "--preset", "PresetHighestQuality", "--output", $1] }
+  }
+  // TIFF から PNG へは、macOS 標準の ImageIO でアプリの中で変換する（sips は読めないファイルでも成功で終わり、失敗がわからない）。
+  for source in ["tif", "tiff"] {
+    table[source, default: []].append(FormatTarget(name: "png") { from, to in try await convertImage(from, to, UTType.png) })
+  }
   formatConversions = table
 }
 
+/// [from] の画像を、ImageIO で [type] の形式にして [to] に書く。ページが複数あれば最初のページだけ。
+private func convertImage(_ from: String, _ to: String, _ type: UTType) async throws {
+  try await Task.detached {
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: from) as CFURL, nil),
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+      let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: to) as CFURL, type.identifier as CFString, 1, nil)
+    else {
+      throw AppError(tr("format.image_failed", ["name": p.basename(from)]))
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    if !CGImageDestinationFinalize(destination) {
+      throw AppError(tr("format.image_failed", ["name": p.basename(from)]))
+    }
+  }.value
+}
+
 /// 書き方が違うだけで同じフォーマットの拡張子（小文字）を、表の名前に揃える。
-private let formatAliases = ["jpeg": "jpg", "tif": "tiff"]
+private let formatAliases = ["jpeg": "jpg", "tif": "tiff", "aif": "aiff"]
 
 /// [entry] の拡張子（「.」なし・小文字・[formatAliases] で揃えたもの）。変換できないもの（フォルダー・表にない拡張子）は nil。
 private func formatKey(_ entry: Entry) -> String? {

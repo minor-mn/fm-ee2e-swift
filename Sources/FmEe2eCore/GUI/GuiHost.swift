@@ -42,10 +42,22 @@ final class GuiHost: Host, GridSizer {
 
   private let decoder = KeyDecoder()
   private let resizeEvents = Broadcast<Void>()
+  private let shiftEvents = Broadcast<Void>()
   private var fontSets: [ThemeKey: FontSet] = [:]
 
   var keys: Broadcast<Key> { decoder.keys }
   var resizes: Broadcast<Void> { resizeEvents }
+  var shiftChanges: Broadcast<Void> { shiftEvents }
+
+  private(set) var shiftHeld = false
+
+  /// Shift を押している（[held]）か。変わったときだけ知らせる。
+  func setShiftHeld(_ held: Bool) {
+    if held != shiftHeld {
+      shiftHeld = held
+      shiftEvents.add(())
+    }
+  }
 
   /// 画面を描く view（窓を作ったときに決まる）。
   weak var view: GridView?

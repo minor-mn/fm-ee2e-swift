@@ -7,6 +7,8 @@ import Testing
 private final class TestHost: FmEe2eCore.Host {
   let keys = Broadcast<Key>()
   let resizes = Broadcast<Void>()
+  var shiftHeld: Bool { false }
+  let shiftChanges = Broadcast<Void>()
   var width: Int { 80 }
   var height: Int { 24 }
   var inputFilter: (([UInt8]) -> [UInt8])?

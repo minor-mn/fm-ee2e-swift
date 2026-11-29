@@ -33,6 +33,10 @@ protocol Host: AnyObject {
   var keys: Broadcast<Key> { get }
   var resizes: Broadcast<Void> { get }
 
+  /// Shift を押しているか（最下段のファンクションキーの表示を切り替える）と、それが変わったときの知らせ。
+  var shiftHeld: Bool { get }
+  var shiftChanges: Broadcast<Void> { get }
+
   /// 画面の桁数・行数（窓全体の見た目のセルで数える）。
   var width: Int { get }
   var height: Int { get }

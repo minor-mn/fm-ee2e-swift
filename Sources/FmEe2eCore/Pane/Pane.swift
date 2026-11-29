@@ -668,6 +668,12 @@ class Pane {
   /// この画面だけで意味を変えるキー。
   var keyOperations: [String: Operation] { [:] }
 
+  /// Shift+F1 で Zip、Shift+F2 で Unzip、Shift+F5 で Location（Ctrl+L）、Shift+F6 で Bookmark（B）。
+  /// ローカル・SSH・コンテナの中のファイル・Google Drive の [keyOperations]。タブにそのコマンドがなければ何もしない。
+  var shiftKeyOperations: [String: Operation] {
+    ["shift:f1": .compress, "shift:f2": .extract, "shift:f5": .goToPath, "shift:f6": .bookmarks]
+  }
+
   /// タブ固有のファンクションキー。nil なら共通の並びを使う。
   var functionKeyLayout: [(String, String)?]? { nil }
 

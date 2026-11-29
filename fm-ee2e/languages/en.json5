@@ -103,7 +103,7 @@
         "R              Rename",
         "K              mkdir (create an empty folder)",
         "T              touch (create an empty file)",
-        "Ctrl+T / F10   Show only the images and videos in the current folder as tiles (on/off)",
+        "Ctrl+T         Show only the images and videos in the current folder as tiles (on/off)",
         "               The checkbox at each tile’s top left is its mark (Space toggles it). ←→↑↓ move between tiles",
         "F / F9         Find (local, SSH, Container; Format on a local file that can be converted)",
         "               The file content regex is ICU locally, and the host’s grep -E on SSH and Container",
@@ -409,6 +409,8 @@
     // When converting several files ({names} is the output names joined by ", ")
     exists: "Not converted; these already exist: {names}",
     converting: "Converting {count} files…",
+    // When the image can't be read or written ({name} is the source file name)
+    image_failed: "Couldn't convert the image: {name}",
   },
   // Shell
   shell: {

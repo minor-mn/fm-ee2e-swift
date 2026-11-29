@@ -29,6 +29,8 @@ class LocalPane: PathPane {
     ]
   }
 
+  override var keyOperations: [String: Operation] { shiftKeyOperations }
+
   // ---- 検索の結果（F・F9。一覧の出し方は [PathPane] の共通部分） ----
 
   override func allowsKey(_ id: String) -> Bool { found == nil ? super.allowsKey(id) : Self.foundKeys.contains(id) }

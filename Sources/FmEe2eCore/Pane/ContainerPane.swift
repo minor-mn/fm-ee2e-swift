@@ -131,7 +131,9 @@ final class ContainerPane: SshPane {
     return super.keyOf(entry)
   }
   override var keyOperations: [String: Operation] {
-    ssh == nil ? ["char:c": .create, "f1": .create, "f2": .extract, "f3": .shell, "f4": .delete, "f5": .chmod, "f12": .logs, "ctrl:c": .compose] : [:]
+    ssh == nil
+      ? ["char:c": .create, "f1": .create, "f2": .extract, "f3": .shell, "f4": .delete, "f5": .chmod, "f12": .logs, "ctrl:c": .compose]
+      : super.keyOperations
   }
 
   var targetStatuses: Set<String> {
