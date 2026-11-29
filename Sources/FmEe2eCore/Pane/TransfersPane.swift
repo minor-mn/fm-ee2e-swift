@@ -180,7 +180,7 @@ final class TransferMenu: Command {
     // G で開いたので、もう一度 G（F12 も）を押すと閉じる。端で ↑↓ を押しても閉じる。
     guard
       let choice = await c.app.askChoice(
-        label, options, closeKey: { key in key.name == "f12" || key.isLetter("g") }, closeAtEdges: true)
+        label, options, closeKey: { key in (key.name == "f12" && !key.shift) || key.isLetter("g") }, closeAtEdges: true)
     else {
       return
     }

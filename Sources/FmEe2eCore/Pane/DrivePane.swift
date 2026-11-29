@@ -48,6 +48,9 @@ final class DrivePane: PathPane {
       ]
   }
 
+  /// Shift+F キーのうち、このタブのコマンドがあるもの（Bookmark）だけが効く。
+  override var keyOperations: [String: Operation] { shiftKeyOperations }
+
   override var canClip: Bool { state == .ready }
 
   /// C・M で選んだ項目は、Google Drive の中にだけ貼り付ける。

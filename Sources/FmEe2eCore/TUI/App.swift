@@ -55,6 +55,9 @@ final class App {
     host.resizes.listen { [unowned self] in
       requestRender()
     }
+    host.shiftChanges.listen { [unowned self] in
+      requestRender()
+    }
     requestRender()
     if done {
       return

@@ -451,11 +451,6 @@ final class MainView: View, Workspace {
       ("char:h", "H", "Help"),
       ("char:l", "L", "reLoad"),
       ("char:s", "S", "Shell"),
-      ("char:b", "B", "Bookmark"),
-      ("char:v", "V", "preView [\(preview.on ? "on" : "off")]"),
-      ("ctrl:t", "Ctrl+T", "Tile [\(active.tiled ? "on" : "off")]"),
-      ("char:z", "Z", "Zip"),
-      ("char:u", "U", "Unzip"),
       ("char:.", ".", "Hidden [\(hidden ? "on" : "off")]"),
       ("char: ", "Space", tr("main_view.keys.mark")),
       ("tab", "Tab", tr("main_view.keys.tab")),
@@ -466,7 +461,6 @@ final class MainView: View, Workspace {
     if !active.tiled {
       keys.append(("left", "←→", tr("main_view.keys.switch_pane")))
     }
-    keys.append(("ctrl:l", "Ctrl+L", "Location"))
     keys.append(("char:o", "O", "clOse"))
     if let label = active.escapeLabel {
       keys.insert(("escape", "Esc", label), at: 0)
@@ -478,6 +472,23 @@ final class MainView: View, Workspace {
 
   private func drawFunctionKeyBar(_ screen: Screen, _ y: Int) {
     screen.fill(0, y, screen.width, 1, Style())
+    // Shift を押している間は、Shift+F1〜F12 の機能を出す（ダイアログを開いている間は切り替えない）。
+    if app.host.shiftHeld && !app.hasModal {
+      let keys = shiftFunctionKeys.enumerated().map { index, key -> (String, String)? in
+        let id = "shift:f\(index + 1)"
+        // タイル表示の切り替えは操作（[Operation]）ではないので、別に決める。
+        if id == "shift:f3" {
+          return canTileByShift(active) ? ("Tile [\(active.tiled ? "On" : "Off")]", "") : nil
+        }
+        if id == "shift:f4" {
+          return canPreviewByShift(active) ? ("View [\(preview.on ? "On" : "Off")]", "V") : nil
+        }
+        guard let (label, letter) = key, operationForKey(id) != nil, canPress(id) else { return nil }
+        return (operationLabel(id, fallback: label), letter.hasPrefix("char:") ? String(letter.dropFirst(5)).uppercased() : "")
+      }
+      drawFunctionKeys(screen, y, keys)
+      return
+    }
     if let keys = active.functionKeyLayout {
       drawFunctionKeys(screen, y, keys)
       return
@@ -598,6 +609,22 @@ final class MainView: View, Workspace {
       }
       return
     }
+    if id == "shift:f3" {
+      if canTileByShift(pane) {
+        pane.toggleTiles()
+      }
+      return
+    }
+    if id == "shift:f4" {
+      if canPreviewByShift(pane) {
+        preview.on.toggle()
+      }
+      return
+    }
+    // 割り当てのない Shift+F キーは、何もしない（Shift なしの F キーとしては扱わない）。
+    if id.hasPrefix("shift:") {
+      return
+    }
     // Esc は、検索の結果などを出していればそれを閉じ、なければ C・M で選んだものを取り消す（どのタブでも）。
     if key.name == "escape", pane.escapeLabel != nil {
       run { await pane.closeByEscape() }
@@ -671,8 +698,6 @@ final class MainView: View, Workspace {
       setClip(move: true)
     case "char":
       handleChar(key)
-    case "f10":
-      toggleTiles(pane)
     case "ctrl" where key.ctrl == "t":
       toggleTiles(pane)
     default:
@@ -680,7 +705,14 @@ final class MainView: View, Workspace {
     }
   }
 
-  /// [pane] のタイル表示と一覧を切り替える（Ctrl+T・F10）。
+  /// Shift+F3 で [pane] のタイル表示と一覧を切り替えられるか。パスで扱うタブ（ローカル・iCloud Drive・SSH・コンテナ・
+  /// Google Drive）だけで、そのときタイル表示できるとき。
+  private func canTileByShift(_ pane: Pane) -> Bool { pane is PathPane && pane.allowsKey("shift:f3") && pane.canTile }
+
+  /// Shift+F4 でプレビュー（V）を切り替えられるか。[canTileByShift] と同じタブだけ。
+  private func canPreviewByShift(_ pane: Pane) -> Bool { pane is PathPane && pane.allowsKey("shift:f4") }
+
+  /// [pane] のタイル表示と一覧を切り替える（Ctrl+T）。
   private func toggleTiles(_ pane: Pane) {
     if pane.canTile {
       pane.toggleTiles()
@@ -710,11 +742,12 @@ final class MainView: View, Workspace {
     }
   }
 
-  /// キーの名前。文字は「char:小文字」、Ctrl は「ctrl:文字」。[Pane.allowsKey] と [operations] で使う。
+  /// キーの名前。文字は「char:小文字」、Ctrl は「ctrl:文字」、Shift+F キーは「shift:f1」など。[Pane.allowsKey] と [operations] で使う。
   private static func keyId(_ key: Key) -> String {
     switch key.name {
     case "char": "char:\(key.char!.lowercased())"
     case "ctrl": "ctrl:\(key.ctrl!)"
+    case let name where key.shift && name.hasPrefix("f") && Int(name.dropFirst()) != nil: "shift:\(name)"
     default: key.name
     }
   }

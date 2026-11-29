@@ -127,9 +127,17 @@ let functionKeys: [(String, String)?] = [
   ("Rename", "char:r"),
   ("Edit", "char:e"),
   ("Find", "char:f"),
-  ("TileView", "ctrl:t"),
+  nil,
   nil,
 ]
+
+/// Shift+F1〜F12 の機能（[functionKeys] と同じ形。F12 を含む12個）。Shift を押している間、最下段に出す。
+/// 操作はタブが決める（[Pane.keyOperations] の「shift:f1」など）。割り当てていないタブでは空ける。
+/// F3 はタイル表示の切り替え（Ctrl+T と同じ）、F4 はプレビューの切り替え（V と同じ）で、名前は今の状態
+/// （Tile [On]・View [Off] など）にする。
+let shiftFunctionKeys: [(String, String)?] =
+  [("Zip", "char:z"), ("Unzip", "char:u"), ("Tile", "ctrl:t"), ("View", "char:v"), ("Location", "ctrl:l"), ("Bookmark", "char:b")]
+  + Array(repeating: nil, count: 6)
 
 /// FD のように、最下段に F1〜F12 の機能（[keys]、nil は空き）を、キーボードと同じく4つずつの組にして並べる。
 func drawFunctionKeys(_ screen: Screen, _ y: Int, _ keys: [(String, String)?]) {

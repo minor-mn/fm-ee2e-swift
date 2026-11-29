@@ -66,6 +66,8 @@ class SshPane: PathPane {
       : [.enter: EnterCommand(), .reload: ReloadCommand(), .signOut: SshDisconnect()]
   }
 
+  override var keyOperations: [String: Operation] { shiftKeyOperations }
+
   /// 右に SSH を出しているとき、左のタブで G・F12 を押すと、左のローカルからアップロードするか、
   /// 左の SSH の接続先から送る（そこからつないだとき）。
   override var transferCommand: Command? { via == nil ? LocalScp() : LeftSshScp() }

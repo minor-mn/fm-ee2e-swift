@@ -326,7 +326,7 @@ private final class GitActions {
     guard let choice = await app.askChoice(
       "Git",
       commands,
-      closeKey: { key in key.name == "f12" || key.isLetter("g") },
+      closeKey: { key in (key.name == "f12" && !key.shift) || key.isLetter("g") },
       closeAtEdges: true
     ) else {
       return
@@ -510,7 +510,7 @@ private final class GitActions {
     guard let choice = await app.askChoice(
       "Git",
       choices.map { $0.paths.count == paths.count ? $0.command : tr("git_commands.left.command_with_count", ["command": $0.command, "count": $0.paths.count]) },
-      closeKey: { key in key.name == "f12" || key.isLetter("g") },
+      closeKey: { key in (key.name == "f12" && !key.shift) || key.isLetter("g") },
       closeAtEdges: true
     ) else {
       return

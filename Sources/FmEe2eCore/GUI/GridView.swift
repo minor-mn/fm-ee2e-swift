@@ -1042,6 +1042,9 @@ final class GridView: NSView, NSTextInputClient {
       if shiftedMoves && flags.contains(.shift), let final = shiftedMoveKeys[event.keyCode] {
         return Array("\u{1b}[1;2\(final)".utf8)
       }
+      if shiftedMoves && flags.contains(.shift), let sequence = shiftedFunctionKeys[event.keyCode] {
+        return Array(sequence.utf8)
+      }
       // Shift+Enter（Shell の入力欄のブックマークして実行など）も、アプリの画面にだけ区別して送る（CSI u の形）。
       if shiftedMoves && flags.contains(.shift) && (event.keyCode == 36 || event.keyCode == 76) {
         return Array("\u{1b}[13;2u".utf8)
@@ -1076,6 +1079,19 @@ final class GridView: NSView, NSTextInputClient {
 
   /// Shift つきで送る矢印・Home・End のキーコードと、その終端の文字。
   private static let shiftedMoveKeys: [UInt16: Character] = [123: "D", 124: "C", 125: "B", 126: "A", 115: "H", 119: "F"]
+
+  /// F1〜F12 のキーコードと、Shift つきで送るバイト列（xterm の修飾キーつきの形）。
+  private static let shiftedFunctionKeys: [UInt16: String] = [
+    122: "\u{1b}[1;2P", 120: "\u{1b}[1;2Q", 99: "\u{1b}[1;2R", 118: "\u{1b}[1;2S",
+    96: "\u{1b}[15;2~", 97: "\u{1b}[17;2~", 98: "\u{1b}[18;2~", 100: "\u{1b}[19;2~",
+    101: "\u{1b}[20;2~", 109: "\u{1b}[21;2~", 103: "\u{1b}[23;2~", 111: "\u{1b}[24;2~",
+  ]
+
+  /// Shift を押した・離した（最下段のファンクションキーの表示を切り替える）。
+  override func flagsChanged(with event: NSEvent) {
+    host.setShiftHeld(event.modifierFlags.contains(.shift))
+    super.flagsChanged(with: event)
+  }
 
   // ---- 日本語入力（NSTextInputClient） ----
 

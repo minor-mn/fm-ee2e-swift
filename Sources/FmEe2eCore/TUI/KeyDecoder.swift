@@ -168,8 +168,20 @@ final class KeyDecoder {
     "\u{1b}[14~": "f4",
   ]
 
-  /// Shift つきの矢印・Home・End（xterm の修飾キーつきの形。2 が Shift）と、Shift+Enter（CSI u の形）。
+  /// Shift つきの矢印・Home・End・F1〜F12（xterm の修飾キーつきの形。2 が Shift）と、Shift+Enter（CSI u の形）。
   private static let shiftCsiKeys: [String: String] = [
+    "\u{1b}[1;2P": "f1",
+    "\u{1b}[1;2Q": "f2",
+    "\u{1b}[1;2R": "f3",
+    "\u{1b}[1;2S": "f4",
+    "\u{1b}[15;2~": "f5",
+    "\u{1b}[17;2~": "f6",
+    "\u{1b}[18;2~": "f7",
+    "\u{1b}[19;2~": "f8",
+    "\u{1b}[20;2~": "f9",
+    "\u{1b}[21;2~": "f10",
+    "\u{1b}[23;2~": "f11",
+    "\u{1b}[24;2~": "f12",
     "\u{1b}[13;2u": "enter",
     "\u{1b}[1;2A": "up",
     "\u{1b}[1;2B": "down",

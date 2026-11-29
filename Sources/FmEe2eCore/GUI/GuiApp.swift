@@ -2,13 +2,16 @@ import AppKit
 
 public func runFmEe2eGUI() -> Never {
   importLoginEnvironment()
-  // Finder や Dock から起動すると、今いるフォルダーが / になる。左の窓は今いるフォルダーで始まるので、
-  // 前回終了したときの左のローカルのフォルダー（なくなっていればホーム）にする。
-  if FileManager.default.currentDirectoryPath == "/" {
-    let last = GuiState.load().lastLocalDir
-    var isDir: ObjCBool = false
-    let usable = last.map { FileManager.default.fileExists(atPath: $0, isDirectory: &isDir) && isDir.boolValue } ?? false
-    FileManager.default.changeCurrentDirectoryPath(usable ? last! : NSHomeDirectory())
+  // 左の窓は今いるフォルダーで始まる。Finder や Dock から起動すると、今いるフォルダーが / になるので、
+  // 前回終了したときの左のローカルのフォルダーにする。シェルの今いるフォルダーが消えていると空になるので、
+  // シェルが PWD に残したフォルダーにする。どちらも、なくなっていれば、あるところまで上のフォルダーへさかのぼる。
+  let current = FileManager.default.currentDirectoryPath
+  let start: String? =
+    current == "/" ? GuiState.load().lastLocalDir ?? NSHomeDirectory()
+    : current.isEmpty ? ProcessInfo.processInfo.environment["PWD"] ?? NSHomeDirectory()
+    : nil
+  if let start {
+    FileManager.default.changeCurrentDirectoryPath(nearestExistingDirectory(start))
   }
   let application = NSApplication.shared
   application.setActivationPolicy(.regular)
@@ -19,6 +22,22 @@ public func runFmEe2eGUI() -> Never {
   }
   ChildProcesses.terminateAll()
   exit(0)
+}
+
+/// [path] がフォルダーとしてあればそのまま、なければあるところまで上のフォルダー。絶対パスでなければホーム。
+private func nearestExistingDirectory(_ path: String) -> String {
+  guard path.hasPrefix("/") else { return NSHomeDirectory() }
+  var dir = (path as NSString).standardizingPath
+  while true {
+    var isDir: ObjCBool = false
+    if FileManager.default.fileExists(atPath: dir, isDirectory: &isDir) && isDir.boolValue {
+      return dir
+    }
+    if dir == "/" {
+      return NSHomeDirectory()
+    }
+    dir = (dir as NSString).deletingLastPathComponent
+  }
 }
 
 /// 窓を作り、メイン画面を出す。
@@ -178,9 +197,16 @@ private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
   }
 
   /// 窓が選ばれた・外れた（ほかのアプリに移ったときを含む）。選ばれていない間は暗く描くので、描き直す。
-  func windowDidBecomeKey(_ notification: Notification) { host?.view?.needsDisplay = true }
+  /// 選ばれていない間の Shift の押し離しは届かないので、選ばれたときは今の状態に合わせ、外れたときは離したことにする。
+  func windowDidBecomeKey(_ notification: Notification) {
+    host?.setShiftHeld(NSEvent.modifierFlags.contains(.shift))
+    host?.view?.needsDisplay = true
+  }
 
-  func windowDidResignKey(_ notification: Notification) { host?.view?.needsDisplay = true }
+  func windowDidResignKey(_ notification: Notification) {
+    host?.setShiftHeld(false)
+    host?.view?.needsDisplay = true
+  }
 
   /// ファイラー（メインの窓）を前に出す（ウインドウのメニュー）。
   @objc func showFiler(_ sender: Any?) {
