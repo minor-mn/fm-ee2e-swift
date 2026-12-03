@@ -537,9 +537,9 @@ final class FindDialog: Modal {
     case "enter":
       close(result)
     case "up", "backTab":
-      row = (row + fields.count - 1) % fields.count
+      row = cycled(row, by: -1, in: fields.count)
     case "down", "tab":
-      row = (row + 1) % fields.count
+      row = cycled(row, by: 1, in: fields.count)
     default:
       _ = field.handleKey(key)
     }

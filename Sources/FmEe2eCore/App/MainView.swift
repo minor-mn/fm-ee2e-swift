@@ -667,7 +667,7 @@ final class MainView: View, Workspace {
       }
       rightChosen = true
       let index = rightTransfers ? cycle.count - 1 : (cycle.firstIndex { $0 == rightMode } ?? -1)
-      if let next = cycle[(index + 1) % cycle.count] {
+      if let next = cycle[cycled(index, by: 1, in: cycle.count)] {
         rightTransfers = false
         rightMode = next
       } else {
@@ -825,7 +825,7 @@ final class MainView: View, Workspace {
     let cycle: [LeftMode?] = config.leftTabs.map { $0 } + (transfersInCycle ? [nil] : [])
     guard cycle.count > 1 || leftTransfers else { return }
     let index = leftTransfers ? cycle.count - 1 : (cycle.firstIndex { $0 == leftMode } ?? 0)
-    guard let next = cycle[(index + 1) % cycle.count] else {
+    guard let next = cycle[cycled(index, by: 1, in: cycle.count)] else {
       leftTransfers = true
       app.requestRender()
       return

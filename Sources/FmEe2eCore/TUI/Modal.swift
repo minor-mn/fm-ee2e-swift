@@ -54,6 +54,9 @@ class Modal: View {
   /// 下に出すキーの案内。
   var hints: [(String, String)] { [] }
 
+  /// [hints] を全部並べたときの幅（[drawHints] は収まらない案内を描かないので、枠の幅を決めるのに使う）。
+  var hintsWidth: Int { hints.reduce(0) { $0 + hintWidth($1) } }
+
   /// いまキーを受けている入力欄。入力欄のあるものが上書きする。
   var focusedField: InputField? { nil }
 
@@ -78,6 +81,32 @@ class Modal: View {
   }
 
   func handleKey(_ key: Key) {}
+
+  /// 一覧の1行の地を、[x]・[y] から幅 [width] で塗り、その行の書式を返す。選んでいる行（[selected]）は強調する。
+  @discardableResult
+  func fillListRow(_ screen: Screen, _ x: Int, _ y: Int, _ width: Int, selected: Bool) -> Style {
+    let style = background.copyWith(bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected)
+    screen.fill(x, y, width, 1, style)
+    return style
+  }
+
+  /// 一覧の1行。[fillListRow] で地を塗り、1桁空けて [text] を出す。
+  func drawListRow(_ screen: Screen, _ x: Int, _ y: Int, _ width: Int, _ text: String, selected: Bool) {
+    let style = fillListRow(screen, x, y, width, selected: selected)
+    screen.text(x + 1, y, truncate(text, width - 1), style)
+  }
+
+  /// 小窓のボタン（「[作成]」など）。黄色の文字で出し、選んでいれば（[selected]）強調する。
+  func drawButton(_ screen: Screen, _ x: Int, _ y: Int, _ width: Int, _ label: String, selected: Bool) {
+    screen.text(x, y, truncate("[\(label)]", width), background.copyWith(
+      fg: Palette.yellow, bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected))
+  }
+
+  /// チェックボックス（「[x]」「[ ]」）。付いていれば（[checked]）明るい色で、選んでいれば（[selected]）地を強調する。
+  func drawCheckbox(_ screen: Screen, _ x: Int, _ y: Int, checked: Bool, selected: Bool) {
+    screen.text(x, y, checked ? "[x]" : "[ ]", background.copyWith(
+      fg: checked ? Palette.lime : Palette.muted, bg: selected ? Palette.selected : Palette.surfaceHigh, bold: checked))
+  }
 
   func draw(_ screen: Screen) {
     if themeKey == .window {
@@ -148,8 +177,7 @@ func drawHints(_ screen: Screen, _ x: Int, _ y: Int, _ hints: [(String, String)]
   let limit = maxWidth.map { x + $0 } ?? screen.width
   var col = x
   for (key, label) in hints {
-    let w = textWidth(key) + textWidth(label) + 2
-    if col + w > limit {
+    if col + hintWidth((key, label)) > limit {
       break
     }
     col += screen.text(col, y, key, base.copyWith(fg: Palette.lime, bold: true))
@@ -157,6 +185,14 @@ func drawHints(_ screen: Screen, _ x: Int, _ y: Int, _ hints: [(String, String)]
     col += screen.text(col, y, " ", base)
   }
   return col - x
+}
+
+/// [drawHints] で案内1つ（キー・空白・説明・空白）が取る幅。
+func hintWidth(_ hint: (String, String)) -> Int { textWidth(hint.0) + textWidth(hint.1) + 2 }
+
+/// [count] 個を輪にして、[index] から [step] だけ進んだ番号（末尾の次は先頭、先頭の前は末尾）。[count] が0なら0。
+func cycled(_ index: Int, by step: Int, in count: Int) -> Int {
+  count > 0 ? ((index + step) % count + count) % count : 0
 }
 
 /// [length] 件を [rows] 行で出すとき、[cursor] の行が見えるスクロール位置（先頭に出す番号）。
