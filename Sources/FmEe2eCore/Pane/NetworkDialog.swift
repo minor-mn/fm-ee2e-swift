@@ -70,9 +70,7 @@ final class NetworkDialog: Modal {
     }
     if editable {
       // ボタンは入力欄の列に揃え、ほかの小窓のボタンと同じく黄色の文字で出す。
-      let selected = row == Self.buttonRow
-      screen.text(x + labelWidth, y + fields.count + 1, truncate("[\(tr("container.networks.create_button"))]", valueWidth), background.copyWith(
-        fg: Palette.yellow, bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected))
+      drawButton(screen, x + labelWidth, y + fields.count + 1, valueWidth, tr("container.networks.create_button"), selected: row == Self.buttonRow)
       return
     }
     // 使っているコンテナを1行ずつ出す。なければ「なし」。
@@ -106,9 +104,9 @@ final class NetworkDialog: Modal {
     case "enter":
       close(result)
     case "up", "backTab":
-      row = (row + Self.buttonRow) % (Self.buttonRow + 1)
+      row = cycled(row, by: -1, in: Self.buttonRow + 1)
     case "down", "tab":
-      row = (row + 1) % (Self.buttonRow + 1)
+      row = cycled(row, by: 1, in: Self.buttonRow + 1)
     default:
       if row < fields.count { _ = fields[row].handleKey(key) }
     }

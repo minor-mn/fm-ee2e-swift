@@ -121,8 +121,7 @@ final class ContainerSettingsDialog: Modal {
         let text = networks.isEmpty ? "default" : networks.joined(separator: " ")
         screen.text(x + labelWidth, rowY, truncate(text, valueWidth), background.copyWith(bg: selected ? Palette.selected : nil, bold: selected))
       } else {
-        screen.text(x + labelWidth, rowY, rosetta ? "[x]" : "[ ]", background.copyWith(
-          fg: rosetta ? Palette.lime : Palette.muted, bg: selected ? Palette.selected : Palette.surfaceHigh, bold: rosetta))
+        drawCheckbox(screen, x + labelWidth, rowY, checked: rosetta, selected: selected)
       }
     }
     // マウントは、ホスト側・ゲスト側・オプションを列に分ける（間を1文字空ける）。
@@ -140,10 +139,7 @@ final class ContainerSettingsDialog: Modal {
       for (col, field) in fields.enumerated() where columns[col].1 > 0 {
         field.draw(screen, columns[col].0, rowY, columns[col].1, focused: row == Self.fixedRows + index && column == col)
       }
-      let checked = readonly[index]
-      let selected = row == Self.fixedRows + index && column == 2
-      screen.text(columns[2].0, rowY, checked ? "[x]" : "[ ]", background.copyWith(
-        fg: checked ? Palette.lime : Palette.muted, bg: selected ? Palette.selected : Palette.surfaceHigh, bold: checked))
+      drawCheckbox(screen, columns[2].0, rowY, checked: readonly[index], selected: row == Self.fixedRows + index && column == 2)
     }
     screen.text(x, headerY + mounts.count + 2, truncate(tr("container.settings.note"), innerWidth), background.copyWith(fg: Palette.muted))
   }
@@ -160,15 +156,15 @@ final class ContainerSettingsDialog: Modal {
     case "enter":
       close(row == Self.networksRow ? .chooseNetwork(result) : .apply(result))
     case "up":
-      row = (row + rowCount - 1) % rowCount
+      row = cycled(row, by: -1, in: rowCount)
     case "down":
-      row = (row + 1) % rowCount
+      row = cycled(row, by: 1, in: rowCount)
     case "tab":
       // マウントの行では列を進め、最後の列から次の行へ移る。
-      if row >= Self.fixedRows && column < 2 { column += 1 } else { column = 0; row = (row + 1) % rowCount }
+      if row >= Self.fixedRows && column < 2 { column += 1 } else { column = 0; row = cycled(row, by: 1, in: rowCount) }
     case "backTab":
       if row >= Self.fixedRows && column > 0 { column -= 1 } else {
-        row = (row + rowCount - 1) % rowCount
+        row = cycled(row, by: -1, in: rowCount)
         column = row >= Self.fixedRows ? 2 : 0
       }
     case "char" where row == Self.rosettaRow && key.char == " ":

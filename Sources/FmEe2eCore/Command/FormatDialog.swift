@@ -36,7 +36,6 @@ final class FormatDialog: Modal {
 
   override func preferredWidth(_ screen: Screen) -> Int {
     let listWidth = options.map(textWidth).max().map { $0 + 2 } ?? 2
-    let hintsWidth = hints.reduce(0) { $0 + textWidth($1.0) + textWidth($1.1) + 2 }
     return min(screen.width - 4, max(textWidth(title) + 8, Self.sizeColumn + listWidth + 4, hintsWidth + 4))
   }
 
@@ -50,10 +49,7 @@ final class FormatDialog: Modal {
     let listX = x + Self.sizeColumn
     let listWidth = max(1, innerWidth - Self.sizeColumn)
     for (i, option) in options.enumerated() where i < bodyRows {
-      let selected = i == index
-      let style = background.copyWith(bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected)
-      screen.fill(listX, y + i, listWidth, 1, style)
-      screen.text(listX + 1, y + i, truncate(option, listWidth - 1), style)
+      drawListRow(screen, listX, y + i, listWidth, option, selected: i == index)
     }
   }
 
@@ -75,9 +71,9 @@ final class FormatDialog: Modal {
       guard let width = Int(widthField.value), let height = Int(heightField.value), width > 0, height > 0 else { return }
       close((index, width, height))
     case "up":
-      index = (index + options.count - 1) % options.count
+      index = cycled(index, by: -1, in: options.count)
     case "down":
-      index = (index + 1) % options.count
+      index = cycled(index, by: 1, in: options.count)
     case "tab", "backTab":
       editingHeight.toggle()
       focusedField?.selectAll()

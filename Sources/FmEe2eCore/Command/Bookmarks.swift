@@ -78,9 +78,7 @@ final class BookmarkListDialog: Modal {
     for row in 0..<min(rows, bookmarks.count - scroll) {
       let i = scroll + row
       let bookmark = bookmarks[i]
-      let selected = i == index
-      let style = background.copyWith(bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected)
-      screen.fill(x, y + row, innerWidth, 1, style)
+      let style = fillListRow(screen, x, y + row, innerWidth, selected: i == index)
       var col = x + 1
       if nameWidth > 0 {
         screen.text(col, y + row, truncate(bookmark.name, nameWidth), style)
@@ -102,9 +100,9 @@ final class BookmarkListDialog: Modal {
     case "enter":
       close(.run(index))
     case "up":
-      index = (index + bookmarks.count - 1) % bookmarks.count
+      index = cycled(index, by: -1, in: bookmarks.count)
     case "down":
-      index = (index + 1) % bookmarks.count
+      index = cycled(index, by: 1, in: bookmarks.count)
     case "pageUp":
       index = max(0, index - max(1, bodyRows))
     case "pageDown":

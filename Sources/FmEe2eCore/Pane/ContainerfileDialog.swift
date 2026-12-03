@@ -76,7 +76,7 @@ final class ContainerfileDialog: Modal {
 
   private func move(_ step: Int) {
     repeat {
-      row = (row + Self.rowCount + step) % Self.rowCount
+      row = cycled(row, by: step, in: Self.rowCount)
     } while skipped(row)
   }
 
@@ -151,10 +151,8 @@ final class ContainerfileDialog: Modal {
       }
     }
     // ボタンは入力欄の列に揃え、黄色の文字で出す。
-    let selected = row == Self.buttonRow
-    let button = "[\(tr(isNew ? "container.containerfile.create" : "container.containerfile.save"))]"
-    screen.text(x + labelWidth, y + 2 + labels.count + 1, truncate(button, valueWidth), background.copyWith(
-      fg: Palette.yellow, bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected))
+    let button = tr(isNew ? "container.containerfile.create" : "container.containerfile.save")
+    drawButton(screen, x + labelWidth, y + 2 + labels.count + 1, valueWidth, button, selected: row == Self.buttonRow)
   }
 
   override var hints: [(String, String)] {
@@ -176,9 +174,9 @@ final class ContainerfileDialog: Modal {
     case "down", "tab":
       move(1)
     case "right" where row == Self.commandRow, "char" where row == Self.commandRow && key.char == " ":
-      command = (command + 1) % 3
+      command = cycled(command, by: 1, in: 3)
     case "left" where row == Self.commandRow:
-      command = (command + 2) % 3
+      command = cycled(command, by: -1, in: 3)
     default:
       _ = field(row)?.handleKey(key)
     }

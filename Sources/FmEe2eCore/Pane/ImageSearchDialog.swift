@@ -72,9 +72,7 @@ final class ImageSearchDialog: Modal {
       }
     }
     // ボタンは Containerfile の小窓の Create・Save と同じ形（[Search]、黄色の文字）。
-    let selected = row == Self.buttonRow
-    screen.text(x + labelWidth, y + labels.count + 1, truncate("[\(tr("container.images.search_button"))]", valueWidth), background.copyWith(
-      fg: Palette.yellow, bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected))
+    drawButton(screen, x + labelWidth, y + labels.count + 1, valueWidth, tr("container.images.search_button"), selected: row == Self.buttonRow)
   }
 
   override var hints: [(String, String)] {
@@ -88,12 +86,12 @@ final class ImageSearchDialog: Modal {
     case "enter":
       close(result)
     case "up", "backTab":
-      row = (row + Self.rowCount - 1) % Self.rowCount
+      row = cycled(row, by: -1, in: Self.rowCount)
     case "down", "tab":
-      row = (row + 1) % Self.rowCount
+      row = cycled(row, by: 1, in: Self.rowCount)
     case "right" where row == Self.architectureRow, "left" where row == Self.architectureRow,
       "char" where row == Self.architectureRow && key.char == " ":
-      architecture = (architecture + 1) % Self.architectures.count
+      architecture = cycled(architecture, by: 1, in: Self.architectures.count)
     default:
       _ = field(row)?.handleKey(key)
     }

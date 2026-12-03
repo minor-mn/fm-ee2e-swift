@@ -418,7 +418,6 @@ final class InputDialog: Modal {
   /// [width]（なければ [defaultWidth]）。案内（Esc・Tab・↑↓・Shift+Enter・Enter）が入らなければ、全部収まる幅に広げる
   /// （収まらない案内は描かれないため）。
   override func preferredWidth(_ screen: Screen) -> Int {
-    let hintsWidth = hints.reduce(0) { $0 + textWidth($1.0) + textWidth($1.1) + 2 }
     return min(screen.width - 4, max(width ?? Self.defaultWidth, hintsWidth + 4))
   }
 
@@ -588,9 +587,9 @@ final class ExecDialog: Modal {
     case "escape":
       close(nil)
     case "tab":
-      focus = (focus + 1) % 3
+      focus = cycled(focus, by: 1, in: 3)
     case "backTab":
-      focus = (focus + 2) % 3
+      focus = cycled(focus, by: -1, in: 3)
     case "enter":
       close(focus == 2 ? nil : field.value)
     default:
@@ -651,15 +650,7 @@ final class ModeDialog: Modal {
   override func bodyHeight(_ innerWidth: Int) -> Int { 8 }
 
   private func drawCheck(_ screen: Screen, _ x: Int, _ y: Int, _ row: Int, _ col: Int) {
-    let on = bits & bit(row, col) != 0
-    screen.text(
-      x, y, on ? "[x]" : "[ ]",
-      background.copyWith(
-        fg: on ? Palette.lime : Palette.muted,
-        bg: row == self.row && col == self.col ? Palette.selected : Palette.surfaceHigh,
-        bold: on
-      )
-    )
+    drawCheckbox(screen, x, y, checked: bits & bit(row, col) != 0, selected: row == self.row && col == self.col)
   }
 
   override func drawBody(_ screen: Screen, _ x: Int, _ y: Int, _ innerWidth: Int) {
@@ -693,13 +684,13 @@ final class ModeDialog: Modal {
     case "enter":
       close(bits)
     case "up":
-      row = (row + 3) % 4
+      row = cycled(row, by: -1, in: 4)
     case "down":
-      row = (row + 1) % 4
+      row = cycled(row, by: 1, in: 4)
     case "left":
-      col = (col + colCount(row) - 1) % colCount(row)
+      col = cycled(col, by: -1, in: colCount(row))
     case "right", "tab":
-      col = (col + 1) % colCount(row)
+      col = cycled(col, by: 1, in: colCount(row))
     case "char" where key.char == " ":
       bits ^= bit(row, col)
     default:
@@ -759,7 +750,6 @@ final class ChoiceDialog: Modal {
     let width = max(note == nil ? 0 : 64, max(textWidth(title) + 8, options.map(textWidth).max(by: <).map { $0 + 8 } ?? 8))
     // 枠の上下・空行・案内の4行を除いた高さで、ページに分けるかを決める（drawBody で描くときも同じ数になる）。
     pageSize = fit(screen.height - 2 - 4, width - 4)
-    let hintsWidth = hints.reduce(0) { $0 + textWidth($1.0) + textWidth($1.1) + 2 }
     let statusWidth = status.map { textWidth($0.0) + 1 } ?? 0
     return min(screen.width - 4, max(width, hintsWidth + statusWidth + 4))
   }
@@ -779,10 +769,7 @@ final class ChoiceDialog: Modal {
       if options[i].isEmpty {
         continue
       }
-      let selected = i == index
-      let style = background.copyWith(bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected)
-      screen.fill(x, y + row, innerWidth, 1, style)
-      screen.text(x + 1, y + row, truncate(options[i], innerWidth - 1), style)
+      drawListRow(screen, x, y + row, innerWidth, options[i], selected: i == index)
     }
     for (i, line) in noteLines(innerWidth).enumerated() {
       screen.text(x + 1, y + pageSize + 1 + i, line, background.copyWith(fg: Palette.muted))
@@ -801,10 +788,9 @@ final class ChoiceDialog: Modal {
 
   /// [from] から [step] ずつ進んで、最初の選べる選択肢（区切りの空行を飛ばす）。
   private func selectable(_ from: Int, _ step: Int) -> Int {
-    let n = options.count
-    var i = ((from % n) + n) % n
+    var i = cycled(from, by: 0, in: options.count)
     while options[i].isEmpty {
-      i = ((i + step) % n + n) % n
+      i = cycled(i, by: step, in: options.count)
     }
     return i
   }
@@ -872,9 +858,7 @@ final class CheckListDialog: Modal {
 
   override func drawBody(_ screen: Screen, _ x: Int, _ y: Int, _ innerWidth: Int) {
     for (i, option) in options.enumerated() {
-      let selected = i == index
-      let style = background.copyWith(bg: selected ? Palette.selected : Palette.surfaceHigh, bold: selected)
-      screen.fill(x, y + i, innerWidth, 1, style)
+      let style = fillListRow(screen, x, y + i, innerWidth, selected: i == index)
       let mark = checked.contains(i) ? "[x]" : "[ ]"
       screen.text(x + 1, y + i, mark, style.copyWith(fg: checked.contains(i) ? Palette.lime : Palette.muted))
       screen.text(x + 5, y + i, truncate(option, max(0, innerWidth - 5)), style)
@@ -892,9 +876,9 @@ final class CheckListDialog: Modal {
     case "enter":
       close(checked)
     case "up":
-      index = (index + options.count - 1) % max(options.count, 1)
+      index = cycled(index, by: -1, in: options.count)
     case "down", "tab":
-      index = (index + 1) % max(options.count, 1)
+      index = cycled(index, by: 1, in: options.count)
     case "char" where key.char == " ":
       checked = toggle(index, checked)
     default:

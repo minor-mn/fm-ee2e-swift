@@ -57,18 +57,36 @@ func locateConverters() {
 
 /// [from] の画像を、ImageIO で [type] の形式にして [to] に書く。ページが複数あれば最初のページだけ。
 private func convertImage(_ from: String, _ to: String, _ type: UTType) async throws {
-  try await Task.detached {
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: from) as CFURL, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-      let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: to) as CFURL, type.identifier as CFString, 1, nil)
-    else {
-      throw AppError(tr("format.image_failed", ["name": p.basename(from)]))
+  let failed = imageFailed(from)
+  let image = try await Task.detached { () -> CGImage in
+    guard let (source, _) = openImage(from), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+      throw failed
     }
-    CGImageDestinationAddImage(destination, image, nil)
-    if !CGImageDestinationFinalize(destination) {
-      throw AppError(tr("format.image_failed", ["name": p.basename(from)]))
-    }
+    return image
   }.value
+  try await writeImage(image, to, type, failed)
+}
+
+/// 画像 [from] を変換できなかったときのエラー。
+private func imageFailed(_ from: String) -> AppError { AppError(tr("format.image_failed", ["name": p.basename(from)])) }
+
+/// 画像の、最初のページの幅・高さ（回す前）と EXIF の向き（なければ 1）。
+private struct ImageInfo {
+  let width: Int
+  let height: Int
+  let orientation: Int
+}
+
+/// [path] の画像を開き、最初のページの [ImageInfo] と一緒に返す。読めなければ nil。
+nonisolated private func openImage(_ path: String) -> (CGImageSource, ImageInfo)? {
+  guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+    let width = properties[kCGImagePropertyPixelWidth] as? Int,
+    let height = properties[kCGImagePropertyPixelHeight] as? Int
+  else {
+    return nil
+  }
+  return (source, ImageInfo(width: width, height: height, orientation: properties[kCGImagePropertyOrientation] as? Int ?? 1))
 }
 
 /// 大きさを変えられる画像の拡張子（[formatAliases] で揃えたもの）。F で幅・高さを入れられる。
@@ -87,34 +105,26 @@ private var pngToWebp: FormatTarget? { formatConversions["png"]?.first { $0.name
 /// [path] の画像の、見たままの向きでの幅・高さ。読めなければ nil。
 private func imageSize(_ path: String) async -> (Int, Int)? {
   await Task.detached { () -> (Int, Int)? in
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let width = properties[kCGImagePropertyPixelWidth] as? Int,
-      let height = properties[kCGImagePropertyPixelHeight] as? Int
-    else {
+    guard let (_, info) = openImage(path) else {
       return nil
     }
     // EXIF の向きが 5〜8 なら、90度回して見せるので幅と高さが入れ替わる。
-    let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-    return orientation >= 5 ? (height, width) : (width, height)
+    return info.orientation >= 5 ? (info.height, info.width) : (info.width, info.height)
   }.value
 }
 
 /// [from] の画像を、見たままの向きで幅 [width]・高さ [height] にして、フォーマット [format]（拡張子）で [to] に書く。
 private func writeResized(_ from: String, _ to: String, _ width: Int, _ height: Int, _ format: String) async throws {
-  let failed = AppError(tr("format.image_failed", ["name": p.basename(from)]))
+  let failed = imageFailed(from)
   let image = try await Task.detached { () -> CGImage in
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: from) as CFURL, nil),
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int,
-      let rawHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+    guard let (source, info) = openImage(from),
       // 元の大きさのまま、EXIF の向きを反映した画像を読む。
       let original = CGImageSourceCreateThumbnailAtIndex(
         source, 0,
         [
           kCGImageSourceCreateThumbnailFromImageAlways: true,
           kCGImageSourceCreateThumbnailWithTransform: true,
-          kCGImageSourceThumbnailMaxPixelSize: max(rawWidth, rawHeight),
+          kCGImageSourceThumbnailMaxPixelSize: max(info.width, info.height),
         ] as CFDictionary)
     else {
       throw failed
