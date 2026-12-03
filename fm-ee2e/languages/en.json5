@@ -411,6 +411,10 @@
     converting: "Converting {count} files…",
     // When the image can't be read or written ({name} is the source file name)
     image_failed: "Couldn't convert the image: {name}",
+    hint: {
+      // In the image dialog, Tab moves between the width and height fields
+      size: "Width/height",
+    },
   },
   // Shell
   shell: {

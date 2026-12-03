@@ -71,6 +71,94 @@ private func convertImage(_ from: String, _ to: String, _ type: UTType) async th
   }.value
 }
 
+/// 大きさを変えられる画像の拡張子（[formatAliases] で揃えたもの）。F で幅・高さを入れられる。
+private let resizableImages: Set<String> = ["png", "jpg", "tiff", "webp"]
+
+/// ImageIO で書けるフォーマット。webp は書けないので、PNG にしてから cwebp で変換する。
+private let imageIOTypes: [String: UTType] = ["png": .png, "jpg": .jpeg, "tiff": .tiff]
+
+/// 大きさを変えて同じフォーマットで書けるか。webp は cwebp（PNG から webp への変換）があるときだけ。
+private func canWriteResized(_ format: String) -> Bool {
+  imageIOTypes[format] != nil || (format == "webp" && pngToWebp != nil)
+}
+
+private var pngToWebp: FormatTarget? { formatConversions["png"]?.first { $0.name == "webp" } }
+
+/// [path] の画像の、見たままの向きでの幅・高さ。読めなければ nil。
+private func imageSize(_ path: String) async -> (Int, Int)? {
+  await Task.detached { () -> (Int, Int)? in
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Int,
+      let height = properties[kCGImagePropertyPixelHeight] as? Int
+    else {
+      return nil
+    }
+    // EXIF の向きが 5〜8 なら、90度回して見せるので幅と高さが入れ替わる。
+    let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+    return orientation >= 5 ? (height, width) : (width, height)
+  }.value
+}
+
+/// [from] の画像を、見たままの向きで幅 [width]・高さ [height] にして、フォーマット [format]（拡張子）で [to] に書く。
+private func writeResized(_ from: String, _ to: String, _ width: Int, _ height: Int, _ format: String) async throws {
+  let failed = AppError(tr("format.image_failed", ["name": p.basename(from)]))
+  let image = try await Task.detached { () -> CGImage in
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: from) as CFURL, nil),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+      let rawHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+      // 元の大きさのまま、EXIF の向きを反映した画像を読む。
+      let original = CGImageSourceCreateThumbnailAtIndex(
+        source, 0,
+        [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceThumbnailMaxPixelSize: max(rawWidth, rawHeight),
+        ] as CFDictionary)
+    else {
+      throw failed
+    }
+    let space = original.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    guard
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else {
+      throw failed
+    }
+    context.interpolationQuality = .high
+    context.draw(original, in: CGRect(x: 0, y: 0, width: width, height: height))
+    guard let resized = context.makeImage() else { throw failed }
+    return resized
+  }.value
+  if let type = imageIOTypes[format] {
+    try await writeImage(image, to, type, failed)
+    return
+  }
+  // webp は、一時フォルダーに PNG で書いてから cwebp で変換する。
+  guard let webp = pngToWebp else { throw failed }
+  let temp = try makeTempDir("fm-ee2e-resize-")
+  defer { try? FileManager.default.removeItem(atPath: temp) }
+  let png = p.join(temp, "resized.png")
+  try await writeImage(image, png, .png, failed)
+  try await webp.convert(png, to)
+}
+
+/// [image] を [type] の形式で [to] に書く。JPEG は画質を高くする。
+private func writeImage(_ image: CGImage, _ to: String, _ type: UTType, _ failed: AppError) async throws {
+  try await Task.detached {
+    guard let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: to) as CFURL, type.identifier as CFString, 1, nil) else {
+      throw failed
+    }
+    let options = type == .jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary : nil
+    CGImageDestinationAddImage(destination, image, options)
+    if !CGImageDestinationFinalize(destination) {
+      throw failed
+    }
+  }.value
+}
+
 /// 書き方が違うだけで同じフォーマットの拡張子（小文字）を、表の名前に揃える。
 private let formatAliases = ["jpeg": "jpg", "tif": "tiff", "aif": "aiff"]
 
@@ -120,15 +208,42 @@ final class LocalFormat: Command {
     if formats.isEmpty {
       return
     }
+    let pane = c.pane as! LocalPane
+    let from = p.absolute(pane.pathOfMark(first))
+    // 画像1つなら、幅・高さも選べる小窓にする。一覧の先頭は、書けるなら同じフォーマット（大きさだけを変える）。
+    if c.targets.count == 1, let key = formatKey(first.entry), resizableImages.contains(key), let (width, height) = await imageSize(from) {
+      let same = canWriteResized(key) ? [key] : []
+      let names = same + formats.map { $0.name }
+      let picked = await c.app.showModal { close in FormatDialog(tr("format.title"), names, width: width, height: height, close) }
+      guard let (choice, newWidth, newHeight) = picked else {
+        return
+      }
+      let name = names[choice]
+      // 大きさが同じで、別のフォーマットなら、これまでどおりの変換にする。
+      if newWidth == width && newHeight == height && choice >= same.count {
+        await convertOne(c, pane, first, from, outputName(first.entry, name)) { try await formats[choice - same.count].convert($0, $1) }
+        return
+      }
+      let initial = "\(p.withoutExtension(first.entry.name))-\(newWidth)x\(newHeight).\(name)"
+      await convertOne(c, pane, first, from, initial) { try await writeResized($0, $1, newWidth, newHeight, name) }
+      return
+    }
     guard let choice = await c.app.askChoice(tr("format.title"), formats.map { $0.name }) else {
       return
     }
     let format = formats[choice]
-    let pane = c.pane as! LocalPane
     if c.targets.count > 1 {
       await convertAll(c, pane, format)
       return
     }
+    await convertOne(c, pane, first, from, outputName(first.entry, format.name)) { try await format.convert($0, $1) }
+  }
+
+  /// [first]（絶対パスは [from]）を、変換先の名前を聞いてから [convert] で変換する。名前は [initial] から始める。
+  private func convertOne(
+    _ c: CommandContext, _ pane: LocalPane, _ first: Mark, _ from: String, _ initial: String,
+    _ convert: @escaping (String, String) async throws -> Void
+  ) async {
     // 隠しファイルを表示していないときも衝突させないよう、実際のフォルダーの中身で確認する。
     let existing: Set<String>
     do {
@@ -137,20 +252,18 @@ final class LocalFormat: Command {
       await c.app.showError(error)
       return
     }
-    let initial = outputName(first.entry, format)
     // 拡張子の前までを選択した状態で開く。
     let name = await askName(c.app, tr("format.title"), message: tr("format.name"), initial: initial, selectStem: true, existing: existing)
-    let from = p.absolute(pane.pathOfMark(first))
-    await applyName(c.pane, name) { name in try await format.convert(from, p.join(p.absolute(first.parent), name)) }
+    await applyName(c.pane, name) { name in try await convert(from, p.join(p.absolute(first.parent), name)) }
   }
 
-  /// 元の名前の拡張子を、[format] のものに変えた名前。
-  private func outputName(_ entry: Entry, _ format: FormatTarget) -> String { "\(p.withoutExtension(entry.name)).\(format.name)" }
+  /// 元の名前の拡張子を、フォーマット [format] のもの（拡張子）に変えた名前。
+  private func outputName(_ entry: Entry, _ format: String) -> String { "\(p.withoutExtension(entry.name)).\(format)" }
 
   /// マークした全部を、元の名前の拡張子を変えた名前で変換する。変換先にすでにある名前（変換先どうしの重なりを含む）が
   /// 1つでもあれば、何も変換しない。終わったらマークを外して読み直す。
   private func convertAll(_ c: CommandContext, _ pane: LocalPane, _ format: FormatTarget) async {
-    let jobs = c.targets.map { (from: p.absolute(pane.pathOfMark($0)), to: p.join(p.absolute($0.parent), outputName($0.entry, format))) }
+    let jobs = c.targets.map { (from: p.absolute(pane.pathOfMark($0)), to: p.join(p.absolute($0.parent), outputName($0.entry, format.name))) }
     var taken: [String] = []
     do {
       // 隠しファイルを表示していないときも衝突させないよう、実際のフォルダーの中身で確認する。
