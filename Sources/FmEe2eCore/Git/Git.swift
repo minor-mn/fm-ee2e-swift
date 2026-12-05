@@ -304,6 +304,14 @@ class Git {
     try await run(root, ["check-ref-format", "--branch", name]).exitCode == 0
   }
 
+  /// [root] のリポジトリで git merge の途中（コンフリクトで止まっていて、MERGE_HEAD がある）か。
+  func merging(_ root: String) async throws -> Bool {
+    try await run(root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).exitCode == 0
+  }
+
+  /// [root] のリポジトリで、途中の git merge をやめて、マージする前の状態に戻す（git merge --abort）。
+  func mergeAbort(_ root: String) async throws { try await change(root, ["merge", "--abort"]) }
+
   /// [root] のリポジトリで、ブランチ [from] を [to] に名前を変える。紐付け先などの設定も git が引き継ぐ。
   func renameBranch(_ root: String, _ from: String, _ to: String) async throws {
     let result = try await run(root, ["branch", "-m", "--", from, to])

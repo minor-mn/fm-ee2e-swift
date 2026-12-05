@@ -620,6 +620,15 @@
       ],
       yes: "続ける",
     },
+    // git merge
+    merge: {
+      no_branches: "マージできる手元のブランチがありません。",
+      abort_message: [
+        "マージをやめて、マージする前の状態に戻します。",
+        "コンフリクトを直した内容も捨てます。取り戻せません。",
+      ],
+      abort_yes: "やめる",
+    },
     force_push: {
       branch: "「{branch}」",
       message: [

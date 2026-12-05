@@ -304,13 +304,16 @@ private final class GitActions {
     if onFile {
       commands.append("git log")
     }
-    // pull とブランチのリネームは、ブランチにいるときだけ（pull は push の上、リネームは一番下）。
+    // pull・merge とブランチのリネームは、ブランチにいるときだけ（pull・merge は push の上、リネームは一番下）。
     let onNamedBranch = onBranch && selected[0].text != "(no branch)"
+    // マージの途中（コンフリクトで止まっている）なら、git merge の代わりに git merge --continue と、その下に --abort を出す。
+    let merging = onNamedBranch ? try await pane.git.merging(root) : false
+    let mergeCommands = merging ? ["git merge --continue", "git merge --abort"] : ["git merge"]
     if onBranch {
       // 手元のブランチの一覧は、ブランチ名の行のメニューの一番上。
       commands.insert("git branch", at: 0)
-      commands += ["git log"] + (onNamedBranch ? ["git pull"] : [])
-      commands += ["git push", "git push --force-with-lease", "git push --tags", "git switch -c", "git tag", "git tag -a", "git push tag", "git push --delete tag"]
+      commands += ["git log"] + (onNamedBranch ? ["git pull"] + mergeCommands : [])
+      commands += ["git push", "git push --force-with-lease", "git switch -c", "git tag", "git tag -a", "git push tag", "git push --delete tag"]
     }
     if onNamedBranch {
       commands.append("git branch -m")
@@ -318,6 +321,13 @@ private final class GitActions {
     // 変更を捨てる git restore は、選択が staged・not staged のファイルだけのとき（一番下）。
     if !lines.isEmpty && lines.allSatisfy({ $0.section == "staged" || $0.section == "not staged" }) {
       commands.append("git restore")
+    }
+    // git の管理から外す git rm --cached は、選択が index にあるファイルだけのとき（git restore の下）。
+    // staged の deleted は index にもうないので対象外。
+    if !lines.isEmpty
+      && lines.allSatisfy({ ($0.section == "staged" && $0.label != "deleted") || $0.section == "not staged" })
+    {
+      commands.append("git rm --cached")
     }
     if commands.isEmpty {
       return
@@ -375,6 +385,29 @@ private final class GitActions {
       try await createBranch(pane, root, command)
       return
     }
+    if command == "git merge" {
+      try await merge(pane, root)
+      return
+    }
+    if command == "git merge --continue" {
+      // コミットメッセージの編集があるので、端末で実行する。
+      try await gitInTerminal(pane.git, root, ["merge", "--continue"])
+      return
+    }
+    if command == "git merge --abort" {
+      // コンフリクトを直した内容も捨てるので、確かめる。
+      if !(await app.confirm(
+        "git merge --abort",
+        tr("git_commands.merge.abort_message"),
+        yes: tr("git_commands.merge.abort_yes")
+      )) {
+        return
+      }
+      try await app.withProgress(tr("git_commands.running", ["command": "git merge --abort"])) { try await pane.git.mergeAbort(root) }
+      // ファイルの中身がマージ前に戻るので、左の窓も読み直す（Git の窓は _run が終わったときに読み直す）。
+      await onFilesChanged()
+      return
+    }
     if command == "git branch -m" {
       try await renameBranch(pane, root, selected[0].text)
       return
@@ -412,10 +445,6 @@ private final class GitActions {
     }
     if command == "git push" {
       try await gitInTerminal(pane.git, root, ["push"])
-      return
-    }
-    if command == "git push --tags" {
-      try await gitInTerminal(pane.git, root, ["push", "--tags"])
       return
     }
     if command == "git push tag" {
@@ -458,6 +487,17 @@ private final class GitActions {
       }
       return
     }
+    if command == "git rm --cached" {
+      // 名前の変更は、index にあるのは新しいほうだけ。
+      let paths = distinct(lines.map { $0.path })
+      try await app.withProgress(tr("git_commands.running", ["command": "git rm --cached"])) {
+        try await pane.git.remove(root, paths, cached: true)
+      }
+      pane.marks.clear()
+      // ファイルは残るが、左の窓の git の印が変わるので読み直す（Git の窓は _run が終わったときに読み直す）。
+      await onFilesChanged()
+      return
+    }
     let add = command == "git add"
     // 同じファイルが staged と not staged の両方でマークされていても、1回だけ渡す。
     // add の取り消しでは、名前の変更は元と新しいほうの両方を戻す。
@@ -470,6 +510,23 @@ private final class GitActions {
       }
     }
     pane.marks.clear()
+    // git status の読み直しは、_run が終わったときに行う。
+  }
+
+  /// 今のブランチ以外の手元のブランチ（新しい順）から選んで、今のブランチに git merge する。
+  /// マージのコミットメッセージの編集やコンフリクトの表示があるので、端末で実行する。
+  private func merge(_ pane: GitPane, _ root: String) async throws {
+    let names = try await app.withProgress(tr("git_commands.running", ["command": "git branch"])) {
+      try await pane.git.branches(root)
+    }.filter { !$0.current }.map { $0.name }
+    if names.isEmpty {
+      app.showStatus(tr("git_commands.merge.no_branches"))
+      return
+    }
+    guard let choice = await app.askChoice("git merge", names) else {
+      return
+    }
+    try await gitInTerminal(pane.git, root, ["merge", names[choice]])
     // git status の読み直しは、_run が終わったときに行う。
   }
 

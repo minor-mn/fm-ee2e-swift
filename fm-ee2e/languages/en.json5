@@ -620,6 +620,15 @@
       ],
       yes: "Continue",
     },
+    // git merge
+    merge: {
+      no_branches: "There are no other local branches to merge.",
+      abort_message: [
+        "Abort the merge and go back to the state before it.",
+        "Any conflict resolutions are discarded and cannot be recovered.",
+      ],
+      abort_yes: "Abort",
+    },
     force_push: {
       branch: "“{branch}” ",
       message: [
