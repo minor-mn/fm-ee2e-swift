@@ -121,6 +121,10 @@ struct LegacyGitTests {
     try await git.restoreStaged(root, ["日本/名前"])
     try await git.restore(root, ["日本/名前"])
     #expect(try #require(try await git.statusAt(root)).1.entries.isEmpty)
+    // サブフォルダーから見ても、変更のないファイルが管理下になる。
+    let subStates = try await git.pathStates(p.join(root, "日本"), ["名前"])
+    #expect(subStates["名前"]?.tracked == true)
+    #expect(subStates["名前"]?.modified == false)
 
     try await git.switchBranch(root, "topic", create: true)
     #expect(try #require(try await git.statusAt(root)).1.branch == "topic")

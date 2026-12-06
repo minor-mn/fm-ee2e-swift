@@ -233,10 +233,11 @@ class Git {
       return Git.decode(result.stdoutData)
     }
 
-    // git status・ls-files のパスはリポジトリの一番上から。[dir] のその中での場所（末尾は「/」）を前に付けて揃える。
+    // git status・ls-files（--full-name）のパスはリポジトリの一番上から。[dir] のその中での場所（末尾は「/」）を前に付けて揃える。
+    // ls-files は --full-name がないと [dir] からのパスを出すので、サブフォルダーでは一致しない。
     let prefix = trim(try await output(["rev-parse", "--show-prefix"]))
     let status = parsePathStatus(try await output(["status", "--porcelain", "-z", "--"] + paths))
-    let tracked = splitOn(try await output(["ls-files", "-z", "--"] + paths), "\0").filter { !$0.isEmpty }
+    let tracked = splitOn(try await output(["ls-files", "--full-name", "-z", "--"] + paths), "\0").filter { !$0.isEmpty }
     var states: [String: GitPathState] = [:]
     for path in paths {
       states[path] = GitPathState.of(PathContext.posix.normalize("\(prefix)\(path)"), status, tracked)

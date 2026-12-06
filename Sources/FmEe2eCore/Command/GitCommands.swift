@@ -119,16 +119,17 @@ private final class GitActions {
     // git status の読み直しは、_run が終わったときに行う。
   }
 
-  /// 紐付け先のリモートがあれば git fetch して、成功したら true。リモートがなければ何もせず false。
+  /// 紐付け先のリモートがあれば git fetch --prune して、成功したら true。リモートがなければ何もせず false。
+  /// --prune で、リモートで消えたブランチの手元の写し（origin/〜）も消す。
   /// 画面は切り替えず、裏で実行する。失敗したらエラーを出して false。
   func fetch(_ pane: GitPane, _ root: String) async throws -> Bool {
     guard let remote = pane.remote, !remote.hasPrefix("(") else {
       return false
     }
-    app.showStatus("$ git fetch \(remote)")
-    let result = try await pane.git.run(root, ["fetch", remote])
+    app.showStatus("$ git fetch --prune \(remote)")
+    let result = try await pane.git.run(root, ["fetch", "--prune", remote])
     if result.exitCode != 0 {
-      await app.showError(pane.git.failure(["fetch", remote], result))
+      await app.showError(pane.git.failure(["fetch", "--prune", remote], result))
       return false
     }
     return true
