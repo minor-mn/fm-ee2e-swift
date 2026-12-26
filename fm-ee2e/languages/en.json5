@@ -90,14 +90,15 @@
         "               (When the right is git status, Git commands. Pressed on the left, offers",
         "                git add / restore / rm for the left files, depending on their state)",
         "               If the cursor and marks give several targets, marks only; if one, the cursor",
-        "               G transfers run in the background. While sending, an arrow showing the direction blinks at the bottom right; if it takes over 1.5 seconds, the destination side switches to the Transfers tab",
+        "               G transfers run in the background. While sending, an arrow showing the direction blinks at the bottom right; if it takes over 3 seconds, the destination side switches to the Transfers tab",
         "               In the Transfers tab, G offers cancel / retry for the transfer or item at the cursor (the marks, if any), and cancel running to stop the whole running transfer",
         "               In the Transfers tab, F12 (Clear) removes finished transfers from the history without asking (running and waiting ones stay)",
         "               In the Transfers tab, Enter goes back to the tab shown before (transfers keep running)",
         "D / Del        Delete (move to the Trash; SSH deletes with rm)",
         "A              Change permissions",
         "S              Shell (enter a command and run it in a frame; Enter returns when done)",
-        "               Shift+Enter in the input adds the command to the bookmarks (the B list), then runs it",
+        "               Shift+Enter in the input inserts a newline; Ctrl+Enter adds the command to the bookmarks (the B list), then runs it",
+        "Shift+S        Switch sort order (name ascending / date newest first; folders always come first)",
         "B              Command bookmarks (Enter: put it in the shell input / E: edit name and command / D: delete)",
         "E              Editor (vim if $EDITOR is not set)",
         "R              Rename",
@@ -263,6 +264,7 @@
       close: "Close",
       complete: "Complete",
       history: "History",
+      newline: "Newline",
       decide: "OK",
       move: "Move",
       toggle: "Toggle",
@@ -274,11 +276,6 @@
     cancel: "Cancel",
     // When the input candidates don’t fit
     more_candidates: "…and {count} more",
-    // Arguments of an executable
-    exec: {
-      title: "Run",
-      arguments: "Arguments",
-    },
     // Permissions
     mode: {
       title: "Permissions",
@@ -419,13 +416,13 @@
   // Shell
   shell: {
     title: "Shell",
-    // The Shift+Enter hint
+    // The Ctrl+Enter hint
     bookmark: "Bookmark&OK",
   },
   // Command bookmarks (B)
   bookmarks: {
     title: "Bookmarks",
-    empty: "No bookmarks. Run a command with Shift+Enter in the S input to bookmark it.",
+    empty: "No bookmarks. Run a command with Ctrl+Enter in the S input to bookmark it.",
     hint_run: "To shell",
     hint_edit: "Edit",
     hint_delete: "Delete",
@@ -511,11 +508,13 @@
     read_only_archive: "Not available inside an archive (read-only).",
   },
   pane: {
-    // List loading, failure and empty
+    // List loading, failure, empty and sort order
     loading: "Loading…",
     load_failed: "Can’t load: {message}",
     reload_hint: "L: Reload",
     empty_folder: "This folder is empty",
+    sort_name: "Sort: Name (A→Z)",
+    sort_date: "Sort: Date (Newest)",
   },
   ssh_pane: {
     // Shown when the SSH pane has nothing to show
@@ -673,6 +672,7 @@
       new_name: "Tag name for the current commit (HEAD)",
       name_required: "Enter a tag name.",
       invalid_name: "\"{name}\" is not a valid tag name.",
+      already_exists: "Tag \"{name}\" already exists.",
     },
     // git push tag
     push_tag: {
@@ -692,10 +692,17 @@
       mark: "Mark",
       open: "Open",
       edit: "Edit author/message",
+      tag: "Tag",
       delete: "Delete",
+      push_tag: "Push",
       back: "Back",
       // Enter in the branch list
       switch: "Switch",
+    },
+    tag_prompt: "Tag name for this commit",
+    push_tag: {
+      message: "Tag {name} will be pushed to remote {remote}.",
+      yes: "Push",
     },
     // Deleting branches (git branch -d / -D)
     delete_branches: {

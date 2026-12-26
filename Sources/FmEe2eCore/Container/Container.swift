@@ -29,25 +29,17 @@ struct ContainerDetails: Equatable {
   /// コンテナの DNS ドメイン（--dns-domain）。コンテナ自身は「名前.ドメイン」で引ける。
   var dnsDomain: String?
 
-  /// 保存した create の引数から読む。指定のない項目は空のまま（Apple Container の既定値を推測しない）。
+  /// 保存した create の引数から単一パーサー（ParsedCreateArgs）経由で読む。
   init(image: String? = nil, create: [String] = []) {
-    self.image = image
-    var index = 0
-    while index < create.count {
-      let flag = create[index]
-      let value = index + 1 < create.count ? create[index + 1] : nil
-      switch flag {
-      case "--platform": platform = value
-      case "--cpus", "-c": cpus = value
-      case "--memory", "-m": memory = value
-      case "--publish", "-p": value.map { ports.append($0) }
-      case "--network": value.map { networks.append(String($0.prefix { $0 != "," })) }
-      case "--dns-domain": dnsDomain = value
-      case "--rosetta": rosetta = true; index += 1; continue
-      default: index += 1; continue
-      }
-      index += 2
-    }
+    let parsed = ParsedCreateArgs(create)
+    self.image = image ?? parsed.image
+    platform = parsed.lastValue(for: "--platform")
+    rosetta = parsed.has("--rosetta")
+    cpus = parsed.lastValue(for: "--cpus", "-c")
+    memory = parsed.lastValue(for: "--memory", "-m")
+    ports = parsed.values(for: "--publish", "-p")
+    networks = parsed.values(for: "--network").map { String($0.prefix { $0 != "," }) }
+    dnsDomain = parsed.lastValue(for: "--dns-domain")
   }
 }
 
@@ -305,17 +297,22 @@ class ContainerClient {
   }
 }
 
-/// SSH と同じリモートファイル操作を、container exec の sh で行う。
+/// container exec の sh を介してリモートファイル操作を行う接続。Ssh は継承せず RemoteShell に直接準拠する。
 /// 接続を閉じてもコンテナ自体は止めない。
-final class ContainerConnection: Ssh {
+final class ContainerConnection: RemoteShell {
   init(_ name: String, client: ContainerClient, binds: [ContainerBind] = []) {
+    host = name
     self.client = client
     self.binds = binds
-    super.init(name, "")
   }
+
+  let host: String
   let client: ContainerClient
   /// コンテナの中のパスを Mac のパスに置き換えるための、バインドマウントの対応。
   let binds: [ContainerBind]
+
+  var historyNamespace: String { "container" }
+  var executionPath: String { client.executable }
 
   /// [path] がバインドマウントの中なら、Mac 側のパス。いちばん深いマウントを選ぶ。外なら nil。
   func hostPath(_ path: String) -> String? {
@@ -328,33 +325,30 @@ final class ContainerConnection: Ssh {
     let rest = String(path.dropFirst(PathContext.posix.normalize(bind.destination).count)).drop { $0 == "/" }
     return rest.isEmpty ? bind.source : p.join(bind.source, String(rest))
   }
-  override var executionPath: String { client.executable }
 
   func execArgs(_ script: String, interactive: Bool = false, tty: Bool = false) -> [String] {
     ["exec"] + (interactive ? ["--interactive"] : []) + (tty ? ["--tty"] : []) + [host, "sh", "-c", script]
   }
 
-  override func exec(_ command: String) async throws -> ProcResult { try await client.execute(execArgs(command)) }
+  func exec(_ command: String) async throws -> ProcResult { try await client.execute(execArgs(command)) }
 
   @discardableResult
-  override func run(_ script: String) async throws -> Data { try await client.checked(execArgs(script)).stdoutData }
+  func run(_ script: String) async throws -> Data { try await client.checked(execArgs(script)).stdoutData }
 
-  /// 接続先の git も、container exec の sh で動かす。標準入力はいつも渡す（git apply などに入力を渡すため）。
-  /// [tty] なら端末も割り当てる（認証を聞かれても答えられるように）。
-  override func gitArgs(_ args: [String], dir: String? = nil, tty: Bool = false) throws -> [String] {
+  func gitArgs(_ args: [String], dir: String? = nil, tty: Bool = false) throws -> [String] {
     execArgs(gitScript(args, dir: dir), interactive: true, tty: tty)
   }
 
-  override func alive() async throws -> Bool { try await client.list().contains { $0.name == host && $0.running } }
-  override func close() async throws {}
-  override func downloadArgs(_ path: String) throws -> [String] { execArgs("cat \(shQuote(path))") }
+  func alive() async throws -> Bool { try await client.list().contains { $0.name == host && $0.running } }
+  func close() async throws {}
+  func downloadArgs(_ path: String) throws -> [String] { execArgs("cat -- \(shQuote(path))") }
 
-  override func interactiveArgs(_ dir: String, file: String) throws -> [String] {
-    execArgs("cd \(shQuote(dir)) && exec ${EDITOR:-vi} \(shQuote(file))", interactive: true, tty: true)
+  func interactiveArgs(_ dir: String, file: String) throws -> [String] {
+    execArgs("cd -- \(shQuote(dir)) && exec ${EDITOR:-vi} \(shQuote(file))", interactive: true, tty: true)
   }
 
-  override func commandArgs(_ dir: String, _ command: String) throws -> [String] {
-    execArgs("cd \(shQuote(dir)) && \(command)", interactive: true, tty: true)
+  func commandArgs(_ dir: String, _ command: String) throws -> [String] {
+    execArgs("cd -- \(shQuote(dir)) || exit 1\n\(command)", interactive: true, tty: true)
   }
 }
 
@@ -373,5 +367,47 @@ extension ContainerConnection {
       upload ? execArgs(unpack, interactive: true) : ["-c", unpack],
       environment: ["COPYFILE_DISABLE": "1"]
     )
+  }
+}
+
+/// Docker Hub の公開 API でイメージを探す。
+enum DockerHub {
+  struct Repository: Decodable {
+    let repoName: String, shortDescription: String?, starCount: Int?, isOfficial: Bool?
+    enum CodingKeys: String, CodingKey {
+      case repoName = "repo_name", shortDescription = "short_description", starCount = "star_count", isOfficial = "is_official"
+    }
+  }
+
+  struct Tag: Decodable {
+    struct Image: Decodable { let architecture: String? }
+    let name: String, lastUpdated: String?, images: [Image]?
+    enum CodingKeys: String, CodingKey { case name, lastUpdated = "last_updated", images }
+    var architectures: Set<String> { Set((images ?? []).compactMap(\.architecture)) }
+  }
+
+  private struct Page<T: Decodable>: Decodable { let results: [T] }
+
+  private static func get<T: Decodable>(_ path: String, _ query: [URLQueryItem]) async throws -> [T] {
+    var components = URLComponents(string: "https://hub.docker.com/v2/" + path)!
+    components.queryItems = query
+    let (data, response) = try await URLSession.shared.data(from: components.url!)
+    if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+      throw AppError(tr("container.images.hub_failed", ["status": "\(http.statusCode)"]))
+    }
+    return try JSONDecoder().decode(Page<T>.self, from: data).results
+  }
+
+  static func search(_ query: String) async throws -> [Repository] {
+    let found: [Repository] = try await get("search/repositories/", [URLQueryItem(name: "query", value: query), URLQueryItem(name: "page_size", value: "50")])
+    return found.filter { $0.isOfficial == true } + found.filter { $0.isOfficial != true }
+  }
+
+  static func tags(_ repository: String, name: String, architecture: String) async throws -> [Tag] {
+    let path = repository.contains("/") ? repository : "library/\(repository)"
+    var query = [URLQueryItem(name: "page_size", value: "100"), URLQueryItem(name: "ordering", value: "last_updated")]
+    if !name.isEmpty { query.append(URLQueryItem(name: "name", value: name)) }
+    let found: [Tag] = try await get("repositories/\(path)/tags", query)
+    return found.filter { $0.architectures.contains(architecture) }
   }
 }

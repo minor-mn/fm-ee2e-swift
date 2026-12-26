@@ -113,9 +113,25 @@ public enum UmlTextStyle: Sendable {
 
 /// 並べ終えた図。座標は左上が原点で、下に向かって y が増える。
 public struct UmlScene {
+  init(size: CGSize, shapes: [UmlShape], font: UmlFont, anchors: [UmlAnchor] = []) {
+    self.size = size
+    self.shapes = shapes
+    self.font = font
+    self.anchors = anchors
+    let metrics = UmlTextMetrics(font)
+    var cached: [Int: CGSize] = [:]
+    for (index, shape) in shapes.enumerated() {
+      if case let .text(text, _, style, _, _) = shape {
+        cached[index] = metrics.size(text, style)
+      }
+    }
+    textSizes = cached
+  }
+
   public var size: CGSize
   public var shapes: [UmlShape]
   let font: UmlFont
+  private var textSizes: [Int: CGSize]
 
   /// クリックで選んだり、リンクで飛んだりできる場所。
   public var anchors: [UmlAnchor] = []
@@ -212,7 +228,7 @@ extension UmlScene {
     context.fill(CGRect(origin: .zero, size: size))
     context.setLineJoin(.round)
     context.setLineCap(.butt)
-    for shape in shapes {
+    for (index, shape) in shapes.enumerated() {
       switch shape {
       case let .rect(rect, fill, stroke, radius, dashed, width):
         let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
@@ -233,7 +249,7 @@ extension UmlScene {
         drawArrowHead(context, tip, from, head, palette[color], fill: palette[.background])
       case let .text(text, origin, style, color, align):
         let attributed = metrics.attributed(text, style, color: palette[color], align: align)
-        let size = metrics.size(text, style)
+        let size = textSizes[index] ?? metrics.size(text, style)
         attributed.draw(with: CGRect(origin: origin, size: CGSize(width: size.width + 1, height: size.height + 1)), options: [.usesLineFragmentOrigin])
       }
     }

@@ -1,12 +1,12 @@
 import AppKit
 
-/// 描いた画面（[Screen]）を、セルの格子として描く view。キー入力・日本語入力・範囲選択も受け持つ。
+/// 描いた画面（[Screen]）を、セルの格子として描く view。範囲選択コピー・ファイルドラッグ＆ドロップも受け持つ。
 ///
 /// 描く順は、窓全体の背景、窓全体の画面、重ねた画面（後のものほど上）。重ねた画面は、その範囲（ダイアログは書いたセル）を
 /// いったん透明にしてから窓全体の背景とタブの背景を塗り直すので、下の文字は見えず、背景の透明度も二重にならない。
 /// 地の色が、その画面の見た目の地の色と同じセルは塗らない（背景を見せる）。
-final class GridView: NSView, NSTextInputClient {
-  init(_ host: GuiHost) {
+final class GridView: NSView {
+  init(_ host: CanvasHost) {
     self.host = host
     super.init(frame: .zero)
     registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
@@ -15,7 +15,7 @@ final class GridView: NSView, NSTextInputClient {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
-  private unowned let host: GuiHost
+  unowned let host: CanvasHost
 
   /// 窓全体の見た目のセルで数えた桁数・行数。
   private(set) var columns = 80
@@ -28,14 +28,14 @@ final class GridView: NSView, NSTextInputClient {
   var yenToBackslash = true
 
   /// 日本語入力の変換中の文字。
-  private var markedText = ""
+  var markedText = ""
 
   /// カーソルの位置（変換の候補の窓を出す位置）。
-  private var cursorRect: CGRect?
+  var cursorRect: CGRect?
 
   /// マウスで選んでいる範囲。[target] の、画面から流れた行も含めて上から数えた行と、桁で数える。
-  private struct Selection {
-    /// 枠の中の端末など、自分で中身を持つもの（画面から流れた行も選べる）。
+  struct Selection {
+    /// 組み込み端末など、自分で中身を持つもの（画面から流れた行も選べる）。
     weak var source: SelectionSource?
 
     /// それ以外の画面の文字（見えている分だけ）。
@@ -60,7 +60,7 @@ final class GridView: NSView, NSTextInputClient {
     var lineCount: Int { screen?.height ?? 0 }
     var firstVisibleLine: Int { 0 }
 
-    /// 重ねた画面（枠の中の端末・プレビューの本文など）の文字も、見えているとおりに写す。
+    /// 重ねた画面（組み込み端末・プレビューの本文など）の文字も、見えているとおりに写す。
     /// 重ねた画面の1つのセルがこの画面の何桁かに広がるときは、2桁目からを空文字にする（同じ文字を何度も写さない）。
     func lineCells(_ line: Int) -> (cells: [String], continues: Bool) {
       guard let screen, let view, line >= 0, line < screen.height else { return ([], false) }
@@ -110,7 +110,7 @@ final class GridView: NSView, NSTextInputClient {
     return current
   }
 
-  private var selection: Selection?
+  var selection: Selection?
 
   /// 選びながら選べる画面の上下の外にマウスを出している間、流れた行のほうへ動かし続けるタイマー。
   private var autoscroll: PeriodicTimer?
@@ -128,7 +128,7 @@ final class GridView: NSView, NSTextInputClient {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
   /// 格子の左上（タイトルバーの下）。
-  private var gridOrigin: CGPoint { CGPoint(x: padding, y: max(safeAreaInsets.top, padding)) }
+  var gridOrigin: CGPoint { CGPoint(x: padding, y: max(safeAreaInsets.top, padding)) }
 
   override func setFrameSize(_ newSize: NSSize) {
     super.setFrameSize(newSize)
@@ -218,8 +218,7 @@ final class GridView: NSView, NSTextInputClient {
     return loaded
   }
 
-  /// [image] を [frame] に [mode] で置く。fit と center では、[frame] の幅・高さの [maxWidth]・[maxHeight] の割合を
-  /// 上限に縮め（center は元の大きさより大きくしない）、[align] の位置に置く。置いた場所を返す（tile は nil）。
+  /// [image] を [frame] に [mode] で置く。
   @discardableResult
   private func drawImage(
     _ context: CGContext, _ image: NSImage, _ mode: ImageMode, _ frame: CGRect, _ opacity: Double,
@@ -235,7 +234,6 @@ final class GridView: NSView, NSTextInputClient {
       image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: CGFloat(opacity), respectFlipped: true, hints: nil)
     }
     var placed: CGRect?
-    /// 大きさ [w]・[h] の画像を、[align] の位置に置く。
     func place(_ w: CGFloat, _ h: CGFloat) {
       let (fx, fy) = align.factors
       let rect = CGRect(x: frame.minX + (frame.width - w) * fx, y: frame.minY + (frame.height - h) * fy, width: w, height: h)
@@ -279,8 +277,6 @@ final class GridView: NSView, NSTextInputClient {
   }
 
   /// [rect] の下にあるものを消し、窓全体の背景（と見た目 [theme] のタブの背景を [frame] に合わせて）を塗り直す。
-  /// タブの背景は [frame] の中だけに塗り、[frame] に合わせて置く（枠のある画面は、枠の線の内側）。
-  /// [fill] があれば、タブの背景の代わりにその色を [frame] に塗る。
   private func knockOut(_ context: CGContext, _ rect: CGRect, _ theme: ThemeKey, _ frame: CGRect, fill: Rgb? = nil) {
     context.saveGState()
     context.clip(to: rect)
@@ -360,7 +356,6 @@ final class GridView: NSView, NSTextInputClient {
           let line = Self.line(text, font, style.fg)
           var left = origin.x + CGFloat(x) * cw
           if !(fonts.monospaced && Self.isAscii(cell.text)) {
-            // 英数字以外（全角文字など）は、セルの中央に置く。
             let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
             let space = CGFloat(end - x) * cw
             if width < space {
@@ -388,7 +383,6 @@ final class GridView: NSView, NSTextInputClient {
       let frame = cellRect(layer.x, layer.y, layer.w).union(cellRect(layer.x, layer.y + max(0, layer.h - 1), layer.w))
       let top = layer.screen
       if top.clear {
-        // ダイアログは、書いたセルの分だけ下を隠す。
         let inner = host.fonts(top.theme)
         for y in 0..<top.height {
           var x = 0
@@ -413,7 +407,6 @@ final class GridView: NSView, NSTextInputClient {
           }
         }
       } else if layer.framed && top.width > 1 && top.height > 1 {
-        // 枠の線はマスの中央に引くので、背景は線から線までに塗る（線の外へはみ出さない）。
         let inner = host.fonts(top.theme)
         let lines = CGRect(
           x: frame.minX + inner.cellWidth / 2, y: frame.minY + inner.cellHeight / 2,
@@ -421,7 +414,6 @@ final class GridView: NSView, NSTextInputClient {
         )
         knockOut(context, frame, top.theme, lines, fill: layer.fill)
         if layer.dim > 0 {
-          // 背景は、枠の線から内側だけを、角の丸みに合わせて暗くする（枠の外の窓全体の背景は暗くしない）。
           let radius = min(inner.cellWidth, inner.cellHeight) / 2
           context.setFillColor(CGColor(gray: 0, alpha: layer.dim))
           context.addPath(CGPath(roundedRect: lines, cornerWidth: radius, cornerHeight: radius, transform: nil))
@@ -438,8 +430,6 @@ final class GridView: NSView, NSTextInputClient {
     }
   }
 
-  /// [draw] で描いたもの（文字・枠の線・地の色・画像）だけを、[dim] の濃さの黒で暗くする。
-  /// 枠の線をまたぐタイトルの文字も、まとめて暗くなる。
   private func drawDimmed(_ context: CGContext, _ dim: Double, _ frame: CGRect, _ draw: () -> Void) {
     guard dim > 0 else {
       draw()
@@ -473,7 +463,6 @@ final class GridView: NSView, NSTextInputClient {
     return CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
   }
 
-  /// 罫線の形。左・右・上・下に伸ばす線の太さ（0 なし、1 細い、2 太い）と、角を丸めるか。
   private static let blockShapes: [Unicode.Scalar: (l: Int, r: Int, u: Int, d: Int, round: Bool)] = [
     "─": (1, 1, 0, 0, false), "━": (2, 2, 0, 0, false), "│": (0, 0, 1, 1, false), "┃": (0, 0, 2, 2, false),
     "┌": (0, 1, 0, 1, false), "┐": (1, 0, 0, 1, false), "└": (0, 1, 1, 0, false), "┘": (1, 0, 1, 0, false),
@@ -482,7 +471,6 @@ final class GridView: NSView, NSTextInputClient {
     "┼": (1, 1, 1, 1, false),
   ]
 
-  /// 罫線とブロックは、フォントではなく線と四角で描く（行の間に隙間ができず、枠がつながる）。描いたら true。
   private func drawBlock(_ context: CGContext, _ scalar: Unicode.Scalar, _ rect: CGRect, _ color: Rgb) -> Bool {
     context.setFillColor(color.cgColor())
     switch scalar {
@@ -503,7 +491,6 @@ final class GridView: NSView, NSTextInputClient {
       let cx = ((rect.midX) * scale).rounded() / scale
       let cy = ((rect.midY) * scale).rounded() / scale
       if shape.round {
-        // 丸い角は、中心を通る弧でつなぐ。
         let radius = min(rect.width, rect.height) / 2
         let path = CGMutablePath()
         let horizontal = CGPoint(x: shape.l > 0 ? rect.minX : rect.maxX, y: cy)
@@ -539,14 +526,12 @@ final class GridView: NSView, NSTextInputClient {
     return true
   }
 
-  /// 画面と重ねた画面をたどって、[visit] に画面とその左上を渡す（描いた順）。
-  private func walk(
+  func walk(
     _ screen: Screen, _ origin: CGPoint, _ source: SelectionSource?, _ visit: (Screen, CGPoint, SelectionSource?) -> Void
   ) {
     walkPaths(screen, origin, source, []) { s, point, source, _ in visit(s, point, source) }
   }
 
-  /// [walk] と同じく、重ね方の位置（[screen(at:)] の path）も渡す。
   private func walkPaths(
     _ screen: Screen, _ origin: CGPoint, _ source: SelectionSource?, _ path: [Int],
     _ visit: (Screen, CGPoint, SelectionSource?, [Int]) -> Void
@@ -559,7 +544,6 @@ final class GridView: NSView, NSTextInputClient {
     }
   }
 
-  /// カーソル。後に重ねた画面のものほど優先する。日本語入力の変換中の文字も、ここに出す。
   private func drawCursor(_ context: CGContext) {
     guard let screen = host.screen else { return }
     var found: (CGRect, FontSet)?
@@ -592,12 +576,9 @@ final class GridView: NSView, NSTextInputClient {
 
   // ---- 範囲選択とコピー ----
 
-  /// [point] の下にいちばん上に見えている画面と、その中身（自分で中身を持たない画面は [ScreenText]）・左上。
-  /// ダイアログの透明なセルの下は、下の画面を選ぶ。
   private func selectable(at point: CGPoint) -> (SelectionSource, Screen, CGPoint)? {
     guard let screen = host.screen else { return nil }
     var found: (SelectionSource?, [Int], Screen, CGPoint)?
-    // 自分で中身を持つ画面（枠の中の端末など）の枠と余白（左右2桁・上下1行）の上。それより後に描いた画面がなければ、その画面を選ぶ。
     var framing: (SelectionSource, Screen, CGPoint)?
     walkPaths(screen, gridOrigin, nil, []) { s, origin, source, path in
       let (x, y) = cellAt(point, s, origin)
@@ -615,7 +596,6 @@ final class GridView: NSView, NSTextInputClient {
     return (source ?? ScreenText(path, self), s, origin)
   }
 
-  /// [source] を出している画面とその左上。今は出ていなければ nil。
   private func screenOf(_ source: SelectionSource) -> (Screen, CGPoint)? {
     guard let screen = host.screen else { return nil }
     let text = source as? ScreenText
@@ -628,7 +608,6 @@ final class GridView: NSView, NSTextInputClient {
     return found
   }
 
-  /// [point] の、画面 [s]（左上 [origin]）のセル。画面の外なら範囲外の値。
   private func cellAt(_ point: CGPoint, _ s: Screen, _ origin: CGPoint) -> (Int, Int) {
     let fonts = host.fonts(s.theme)
     return (
@@ -637,7 +616,6 @@ final class GridView: NSView, NSTextInputClient {
     )
   }
 
-  /// 選んでいる範囲の、行ごとの桁の範囲（読む順）。[to] が nil なら行の終わりまで。
   private func selectedRanges() -> [(line: Int, from: Int, to: Int?)] {
     guard let selection, let source = selection.target else { return [] }
     var start = selection.anchor
@@ -675,8 +653,7 @@ final class GridView: NSView, NSTextInputClient {
     }
   }
 
-  /// 選んでいる範囲の文字。端で折り返した行はつなぎ、そうでない行は右端の空白を除いて改行でつなぐ。
-  private func selectedText() -> String? {
+  func selectedText() -> String? {
     guard let source = selection?.target else { return nil }
     let plain = source is ScreenText
     let ranges = selectedRanges()
@@ -706,13 +683,50 @@ final class GridView: NSView, NSTextInputClient {
     return text
   }
 
+  /// [point] がタイトルバー相当のウインドウ移動領域（上端余白およびヘッダー帯。モーダルで覆われたセルは除く）か。
+  func isWindowDragArea(at point: CGPoint) -> Bool {
+    if point.y < gridOrigin.y { return true }
+    guard let screen = host.screen else { return false }
+    var hit: Screen?
+    walkPaths(screen, gridOrigin, nil, []) { s, origin, _, _ in
+      let (x, y) = cellAt(point, s, origin)
+      if x >= 0 && y >= 0 && x < s.width && y < s.height && (!s.clear || s.cell(x, y) != nil) {
+        hit = s
+      }
+    }
+    if let hit { return hit.dragsWindow }
+    let rightEdge = gridOrigin.x + CGFloat(max(screen.width - 1, 0)) * host.fonts(screen.theme).cellWidth
+    let clampedX = min(max(point.x, gridOrigin.x), rightEdge)
+    return clampedX != point.x && isWindowDragArea(at: CGPoint(x: clampedX, y: point.y))
+  }
+
+  private func performTitlebarDoubleClick() {
+    switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+    case "Minimize": window?.performMiniaturize(nil)
+    case "None": break
+    default: window?.performZoom(nil)
+    }
+  }
+
   override func mouseDown(with event: NSEvent) {
     let point = convert(event.locationInWindow, from: nil)
     if event.modifierFlags.contains(.command) {
       openLink(at: point)
       return
     }
-    // CapsLock 中にファイルの行を押したら、範囲選択ではなく、ドラッグでほかのアプリに渡す準備をする。
+    if !event.modifierFlags.contains(.option), isWindowDragArea(at: point) {
+      clickedBehind = false
+      if selection != nil {
+        selection = nil
+        needsDisplay = true
+      }
+      if event.clickCount == 2 {
+        performTitlebarDoubleClick()
+      } else {
+        window?.performDrag(with: event)
+      }
+      return
+    }
     let fromBehind = clickedBehind || !NSApp.isActive
     clickedBehind = false
     if let files = filesToDrag(event) {
@@ -725,7 +739,6 @@ final class GridView: NSView, NSTextInputClient {
       return
     }
     if let (source, s, origin) = selectable(at: point) {
-      // 枠の上から始めたときは、中の画面の端から。
       let (cx, cy) = cellAt(point, s, origin)
       let x = min(max(cx, 0), s.width - 1)
       let line = source.firstVisibleLine + min(max(cy, 0), s.height - 1)
@@ -746,7 +759,6 @@ final class GridView: NSView, NSTextInputClient {
     extendSelection()
   }
 
-  /// ドラッグしている位置まで選ぶ。選べる画面の上下の外なら、流れた行のほうへ動かしながら選ぶ。
   private func extendSelection() {
     guard var current = selection, let source = current.target, let point = dragPoint,
       let (screen, origin) = screenOf(source)
@@ -776,14 +788,12 @@ final class GridView: NSView, NSTextInputClient {
   }
 
   override func mouseUp(with event: NSEvent) {
-    // ファイルの行を押しただけで、ドラッグしなかった。
     if pendingFiles != nil {
       pendingFiles = nil
       return
     }
     stopAutoscroll()
     dragPoint = nil
-    // ドラッグせずにクリックしただけなら、そこのリンクを開く。
     if let current = selection, current.anchor == current.head {
       selection = nil
       needsDisplay = true
@@ -793,16 +803,10 @@ final class GridView: NSView, NSTextInputClient {
 
   // ---- ほかのアプリとのファイルの受け渡し ----
 
-  /// 押したファイルの行の、渡すパス（まだドラッグを始めていない）。
   private var pendingFiles: [String]?
-
-  /// [pendingFiles] は、後ろにあるときに押したもの。
   private var pendingFromBehind = false
-
-  /// 後ろにあるときに、ファイルの行を押した（[shouldDelayWindowOrdering] から [mouseDown] へ伝える）。
   private var clickedBehind = false
 
-  /// [event] が CapsLock 中にファイルの行を押したものなら、その行を掴んだときに渡すパス。後ろにあるときも CapsLock 中だけ。
   private func filesToDrag(_ event: NSEvent) -> [String]? {
     guard event.modifierFlags.contains(.capsLock) else { return nil }
     let point = convert(event.locationInWindow, from: nil)
@@ -811,18 +815,13 @@ final class GridView: NSView, NSTextInputClient {
     return filesAt(x, y)
   }
 
-  /// 後ろにある（ほかのアプリが前にある）ときに CapsLock 中にファイルの行を押したら、前に出すのを待つ
-  /// （最初のクリックを受け取るのは [acceptsFirstMouse]）。ドラッグせずに離したら、いつもどおり前に出る。
   override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool {
-    // 前にあるときにも呼ばれることがあるので、本当に後ろにある（アプリが前にないか、窓が選ばれていない）ときだけにする。
     let behind = !NSApp.isActive || !(window?.isKeyWindow ?? false)
     clickedBehind = behind && filesToDrag(event) != nil
     return clickedBehind
   }
 
-  /// [files] をファイルとしてドラッグし始める。
   private func beginFileDrag(_ files: [String], _ event: NSEvent) {
-    // 後ろにあるときは、前に出さないまま渡す。
     if pendingFromBehind {
       NSApp.preventWindowOrdering()
     }
@@ -830,7 +829,6 @@ final class GridView: NSView, NSTextInputClient {
     let size: CGFloat = 32
     let items = files.enumerated().map { index, path in
       let item = NSDraggingItem(pasteboardWriter: NSURL(fileURLWithPath: path))
-      // 複数のときは、少しずつずらして重ねる。
       let shift = CGFloat(min(index, 4)) * 6
       item.setDraggingFrame(
         CGRect(x: point.x - size / 2 + shift, y: point.y - size / 2 + shift, width: size, height: size),
@@ -841,9 +839,7 @@ final class GridView: NSView, NSTextInputClient {
     beginDraggingSession(with: items, event: event, source: self)
   }
 
-  /// [sender] のドロップを受け取る先。ほかのアプリからのドラッグで、受け取る窓の上でなければ nil。
   private func dropTarget(_ sender: NSDraggingInfo) -> (([String]) async -> Void)? {
-    // このアプリの中からのドラッグ（左右の窓の間など）は受け取らない。
     if sender.draggingSource != nil {
       return nil
     }
@@ -855,7 +851,6 @@ final class GridView: NSView, NSTextInputClient {
 
   override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropTarget(sender) == nil ? [] : .copy }
 
-  /// ファイルならそのまま、まだファイルになっていないもの（ブラウザの画像など）は一時フォルダーに書いてもらってから渡す。
   override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
     guard let drop = dropTarget(sender) else { return false }
     let pasteboard = sender.draggingPasteboard
@@ -878,12 +873,10 @@ final class GridView: NSView, NSTextInputClient {
     return true
   }
 
-  /// ホイール・トラックパッドで、枠の中の端末の流れた行をさかのぼる。
   override func scrollWheel(with event: NSEvent) {
     let point = convert(event.locationInWindow, from: nil)
     guard let (source, screen, _) = selectable(at: point) else { return }
     let lineHeight = host.fonts(screen.theme).cellHeight
-    // 細かく届く（トラックパッド）ときは点で、そうでなければ1回で3行。
     scrollRemainder += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / lineHeight : event.scrollingDeltaY * 3
     let lines = Int(scrollRemainder.rounded(.towardZero))
     if lines != 0 {
@@ -892,37 +885,12 @@ final class GridView: NSView, NSTextInputClient {
     }
   }
 
-  /// ⌘A で、入力欄があればその文字をすべて選び、なければ枠の中の端末の出力（流れた行を含む）をすべて選ぶ。
-  @objc override func selectAll(_ sender: Any?) {
-    if focusedField != nil {
-      host.sendKey(.named("selectAll"))
-      return
-    }
-    guard let screen = host.screen else { return }
-    var found: SelectionSource?
-    walk(screen, gridOrigin, nil) { _, _, source in
-      if let source {
-        found = source
-      }
-    }
-    guard let source = found else { return }
-    // 最後の、何も書いていない行は含めない。
-    var last = source.lineCount - 1
-    while last > 0 && source.lineCells(last).cells.allSatisfy({ $0 == " " || $0.isEmpty }) {
-      last -= 1
-    }
-    selection = Selection(source: source, text: nil, anchor: (0, 0), head: (Int.max / 2, last))
-    needsDisplay = true
-  }
-
-  /// クリック（⌘+クリックでも）で、リンク（git push のあとの URL など）を開く。
-  private func openLink(at point: CGPoint) {
+  func openLink(at point: CGPoint) {
     if let link = link(at: point), let url = URL(string: link) {
       NSWorkspace.shared.open(url)
     }
   }
 
-  /// [point] にあるリンク先。なければ nil。
   private func link(at point: CGPoint) -> String? {
     guard let screen = host.screen else { return nil }
     var link: String?
@@ -945,7 +913,6 @@ final class GridView: NSView, NSTextInputClient {
     addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
   }
 
-  /// リンクの上では、指の形のカーソルにする。
   override func mouseMoved(with event: NSEvent) {
     if link(at: convert(event.locationInWindow, from: nil)) != nil {
       NSCursor.pointingHand.set()
@@ -954,21 +921,48 @@ final class GridView: NSView, NSTextInputClient {
     }
   }
 
-  /// 枠の中で選んだ文字、なければ入力欄で選んでいる文字をコピーする。
+  @objc override func selectAll(_ sender: Any?) {
+    if focusedField != nil {
+      host.sendKey(.selectAll)
+      return
+    }
+    guard let screen = host.screen else { return }
+    var found: SelectionSource?
+    walk(screen, gridOrigin, nil) { _, _, source in
+      if let source {
+        found = source
+      }
+    }
+    guard let source = found else { return }
+    var last = source.lineCount - 1
+    while last > 0 && source.lineCells(last).cells.allSatisfy({ $0 == " " || $0.isEmpty }) {
+      last -= 1
+    }
+    selection = Selection(source: source, text: nil, anchor: (0, 0), head: (Int.max / 2, last))
+    needsDisplay = true
+  }
+
   @objc func copy(_ sender: Any?) {
     guard let text = selectedText() ?? focusedField?.selectedText else { return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
   }
 
-  /// キーを受けている入力欄。枠の中の端末がキーを受けているときは nil。
-  private var focusedField: InputField? { host.inputFilter == nil ? host.focusedField?() : nil }
+  var focusedField: InputField? { host.terminalSink == nil ? host.focusedField?() : nil }
 
-  /// 貼り付けは、端末と同じく bracketed paste の形で送る（改行は CR にする）。
   @objc func paste(_ sender: Any?) {
     guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
-    let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
-    host.send(Array("\u{1b}[200~".utf8) + Array(normalized.utf8) + Array("\u{1b}[201~".utf8))
+    if let sink = host.terminalSink {
+      let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+      if sink.terminal.bracketedPaste {
+        sink.write(Array("\u{1b}[200~".utf8) + Array(normalized.utf8) + Array("\u{1b}[201~".utf8))
+      } else {
+        sink.write(Array(normalized.utf8))
+      }
+      return
+    }
+    let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    host.sendKey(.paste(normalized))
   }
 
   @objc func zoomIn(_ sender: Any?) { host.zoom = min(host.zoom * 1.1, 4) }
@@ -978,10 +972,15 @@ final class GridView: NSView, NSTextInputClient {
   @objc func zoomReset(_ sender: Any?) { host.zoom = 1 }
 
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if window?.firstResponder === self, (event.keyCode == 36 || event.keyCode == 76),
+      event.modifierFlags.intersection([.control, .command, .option]) == .control
+    {
+      handleKeyDown(event)
+      return true
+    }
     guard window?.firstResponder === self, event.modifierFlags.contains(.command) else {
       return super.performKeyEquivalent(with: event)
     }
-    // ⌘+ は、キーボードによって ⌘= や ⌘; で届く。
     switch event.charactersIgnoringModifiers {
     case "+", "=", ";":
       zoomIn(nil)
@@ -995,263 +994,64 @@ final class GridView: NSView, NSTextInputClient {
     return true
   }
 
-  // ---- キー入力 ----
-
   override func keyDown(with event: NSEvent) {
-    if selection != nil {
-      selection = nil
-      needsDisplay = true
-    }
-    // 変換中は、確定・取り消しも日本語入力に任せる。
-    if hasMarkedText() {
-      interpretKeyEvents([event])
-      return
-    }
-    if yenToBackslash, let bytes = Self.swapYen(event) {
-      host.send(bytes)
-      return
-    }
-    // Shift+矢印・Home・End を区別して送るのはアプリの画面だけ。枠の中の端末には今までどおり Shift なしで送る。
-    if let bytes = Self.encode(event, shiftedMoves: host.inputFilter == nil) {
-      host.send(bytes)
-      return
-    }
-    interpretKeyEvents([event])
+    handleKeyDown(event)
   }
 
-  /// JIS キーボードの¥キー（keyCode 93）を、¥ なら \、Option+¥ なら ¥ にする（macOS の既定の逆）。
-  /// ほかの修飾キーつきや、ほかのキーは nil。
-  private static func swapYen(_ event: NSEvent) -> [UInt8]? {
-    guard event.keyCode == 93 else { return nil }
-    switch event.modifierFlags.intersection([.shift, .control, .option, .command]) {
-    case []: return Array("\\".utf8)
-    case .option: return Array("¥".utf8)
-    default: return nil
-    }
-  }
-
-  /// 文字以外のキーと Ctrl+キーを、端末と同じバイト列にする。文字のキーは nil（日本語入力を通す）。
-  /// [shiftedMoves] なら、Shift+矢印・Home・End を xterm と同じ修飾キーつきの形（ESC [1;2D など）に、
-  /// Shift+Enter を ESC [13;2u にする。
-  private static func encode(_ event: NSEvent, shiftedMoves: Bool) -> [UInt8]? {
-    let flags = event.modifierFlags
-    if let special = specialKeys[event.keyCode] {
-      if event.keyCode == 48 && flags.contains(.shift) {
-        return Array("\u{1b}[Z".utf8)
-      }
-      if shiftedMoves && flags.contains(.shift), let final = shiftedMoveKeys[event.keyCode] {
-        return Array("\u{1b}[1;2\(final)".utf8)
-      }
-      if shiftedMoves && flags.contains(.shift), let sequence = shiftedFunctionKeys[event.keyCode] {
-        return Array(sequence.utf8)
-      }
-      // Shift+Enter（Shell の入力欄のブックマークして実行など）も、アプリの画面にだけ区別して送る（CSI u の形）。
-      if shiftedMoves && flags.contains(.shift) && (event.keyCode == 36 || event.keyCode == 76) {
-        return Array("\u{1b}[13;2u".utf8)
-      }
-      return Array(special.utf8)
-    }
-    guard flags.contains(.control), let chars = event.charactersIgnoringModifiers?.lowercased(), let scalar = chars.unicodeScalars.first
-    else {
-      return nil
-    }
-    switch scalar {
-    case "a"..."z": return [UInt8(scalar.value - 0x60)]
-    case "[": return [27]
-    case "\\": return [28]
-    case "]": return [29]
-    case "^", "6": return [30]
-    case "_", "-", "/": return [31]
-    case "@", " ", "2": return [0]
-    default: return nil
-    }
-  }
-
-  /// キーコードごとの、端末が送るバイト列。
-  private static let specialKeys: [UInt16: String] = [
-    36: "\r", 76: "\r", 48: "\t", 51: "\u{7f}", 53: "\u{1b}", 117: "\u{1b}[3~",
-    123: "\u{1b}[D", 124: "\u{1b}[C", 125: "\u{1b}[B", 126: "\u{1b}[A",
-    115: "\u{1b}[H", 119: "\u{1b}[F", 116: "\u{1b}[5~", 121: "\u{1b}[6~",
-    122: "\u{1b}OP", 120: "\u{1b}OQ", 99: "\u{1b}OR", 118: "\u{1b}OS",
-    96: "\u{1b}[15~", 97: "\u{1b}[17~", 98: "\u{1b}[18~", 100: "\u{1b}[19~",
-    101: "\u{1b}[20~", 109: "\u{1b}[21~", 103: "\u{1b}[23~", 111: "\u{1b}[24~",
-  ]
-
-  /// Shift つきで送る矢印・Home・End のキーコードと、その終端の文字。
-  private static let shiftedMoveKeys: [UInt16: Character] = [123: "D", 124: "C", 125: "B", 126: "A", 115: "H", 119: "F"]
-
-  /// F1〜F12 のキーコードと、Shift つきで送るバイト列（xterm の修飾キーつきの形）。
-  private static let shiftedFunctionKeys: [UInt16: String] = [
-    122: "\u{1b}[1;2P", 120: "\u{1b}[1;2Q", 99: "\u{1b}[1;2R", 118: "\u{1b}[1;2S",
-    96: "\u{1b}[15;2~", 97: "\u{1b}[17;2~", 98: "\u{1b}[18;2~", 100: "\u{1b}[19;2~",
-    101: "\u{1b}[20;2~", 109: "\u{1b}[21;2~", 103: "\u{1b}[23;2~", 111: "\u{1b}[24;2~",
-  ]
-
-  /// Shift を押した・離した（最下段のファンクションキーの表示を切り替える）。
   override func flagsChanged(with event: NSEvent) {
     host.setShiftHeld(event.modifierFlags.contains(.shift))
     super.flagsChanged(with: event)
   }
 
-  // ---- 日本語入力（NSTextInputClient） ----
-
-  func insertText(_ string: Any, replacementRange: NSRange) {
-    let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
-    markedText = ""
-    needsDisplay = true
-    if !text.isEmpty {
-      host.send(Array(text.utf8))
-    }
-  }
-
   override func doCommand(by selector: Selector) {
-    // 日本語入力を通したキーのうち、文字にならなかったもの。
-    let bytes: String? =
-      switch selector {
-      case #selector(insertNewline(_:)): "\r"
-      case #selector(insertTab(_:)): "\t"
-      case #selector(insertBacktab(_:)): "\u{1b}[Z"
-      case #selector(deleteBackward(_:)): "\u{7f}"
-      case #selector(cancelOperation(_:)): "\u{1b}"
-      default: nil
-      }
-    if let bytes {
-      host.send(Array(bytes.utf8))
-    }
-  }
-
-  func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-    markedText = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
-    needsDisplay = true
-  }
-
-  func unmarkText() {
-    markedText = ""
-    needsDisplay = true
-  }
-
-  func selectedRange() -> NSRange { NSRange(location: markedText.utf16.count, length: 0) }
-
-  func markedRange() -> NSRange {
-    markedText.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: markedText.utf16.count)
-  }
-
-  func hasMarkedText() -> Bool { !markedText.isEmpty }
-
-  func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
-
-  func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
-
-  func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-    guard let window else { return .zero }
-    let fonts = host.fonts(.window)
-    let rect = cursorRect ?? CGRect(x: gridOrigin.x, y: gridOrigin.y, width: fonts.cellWidth, height: fonts.cellHeight)
-    return window.convertToScreen(convert(rect, to: nil))
-  }
-
-  func characterIndex(for point: NSPoint) -> Int { 0 }
-}
-
-/// 端末なので、macOS の入力の手助け（確認コードの自動入力・予測入力・自動修正・作文ツールなど）を出さない。
-extension GridView: NSTextInputTraits {
-  var autocorrectionType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var spellCheckingType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var grammarCheckingType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var smartQuotesType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var smartDashesType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var smartInsertDeleteType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var textReplacementType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var dataDetectionType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var linkDetectionType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var textCompletionType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var inlinePredictionType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var mathExpressionCompletionType: NSTextInputTraitType {
-    get { .no }
-    set {}
-  }
-  var writingToolsBehavior: NSWritingToolsBehavior {
-    get { .none }
-    set {}
+    handleCommand(selector)
   }
 }
 
-/// ほかのアプリへファイルを渡す側。コピーだけを許し（渡した先が元を動かさない）、このアプリの中には落とさせない。
 extension GridView: NSDraggingSource {
   func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
     context == .outsideApplication ? .copy : []
   }
 }
 
-/// ドロップされた、まだファイルになっていないもの（ファイルプロミス）を受け取る。書いてもらう処理は別のスレッドで動く。
 private nonisolated enum PromisedFiles {
-  /// [receivers] のファイルを [dir] に書いてもらい、全部そろったら、書けたもののパスを [done] に（メインスレッドで）渡す。
   static func receive(_ receivers: [NSFilePromiseReceiver], into dir: String, _ done: @escaping @MainActor @Sendable ([String]) -> Void) {
-    let collector = Collector(receivers.reduce(0) { $0 + max($1.fileNames.count, 1) }, done)
+    let group = DispatchGroup()
     let queue = OperationQueue()
+    let collector = Collector()
     for receiver in receivers {
-      receiver.receivePromisedFiles(atDestination: URL(fileURLWithPath: dir), options: [:], operationQueue: queue) { @Sendable url, error in
-        collector.add(error == nil ? url.path : nil)
+      for _ in 0..<max(receiver.fileNames.count, 1) {
+        group.enter()
       }
+      var remaining = max(receiver.fileNames.count, 1)
+      let lock = NSLock()
+      receiver.receivePromisedFiles(atDestination: URL(fileURLWithPath: dir), options: [:], operationQueue: queue) { @Sendable url, error in
+        if error == nil {
+          collector.add(url.path)
+        }
+        lock.lock()
+        let shouldLeave = remaining > 0
+        if shouldLeave { remaining -= 1 }
+        lock.unlock()
+        if shouldLeave { group.leave() }
+      }
+    }
+    group.notify(queue: .main) {
+      let paths = collector.all()
+      MainActor.assumeIsolated { done(paths) }
     }
   }
 
-  /// 書けたファイルを数え、予定の数に届いたら知らせる。
   private nonisolated final class Collector: @unchecked Sendable {
-    init(_ expected: Int, _ done: @escaping @MainActor @Sendable ([String]) -> Void) {
-      remaining = expected
-      self.done = done
+    private let lock = NSLock()
+    private var paths: [String] = []
+
+    func add(_ path: String) {
+      lock.withLock { paths.append(path) }
     }
 
-    private let lock = NSLock()
-    private var remaining: Int
-    private var paths: [String] = []
-    private let done: @MainActor @Sendable ([String]) -> Void
-
-    func add(_ path: String?) {
-      lock.lock()
-      if let path {
-        paths.append(path)
-      }
-      remaining -= 1
-      let finished = remaining == 0 ? paths : nil
-      lock.unlock()
-      if let finished {
-        let done = done
-        Task { @MainActor in done(finished) }
-      }
+    func all() -> [String] {
+      lock.withLock { paths }
     }
   }
 }
@@ -1264,4 +1064,158 @@ extension Rgb {
   func nsColor(_ alpha: Double = 1) -> NSColor {
     NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: CGFloat(alpha))
   }
+}
+
+// ---- キー入力・日本語入力（NSTextInputClient） ----
+
+extension GridView: NSTextInputClient {
+  func handleKeyDown(_ event: NSEvent) {
+    if selection != nil { selection = nil; needsDisplay = true }
+    if hasMarkedText() { interpretKeyEvents([event]); return }
+    if let sink = host.terminalSink {
+      if yenToBackslash, let swapped = Self.swapYenChar(event) { sink.write(Array(swapped.utf8)); return }
+      if let bytes = Self.encodeTerminalBytes(event, applicationCursor: sink.terminal.applicationCursor) { sink.write(bytes); return }
+      interpretKeyEvents([event])
+      return
+    }
+    if yenToBackslash, let swapped = Self.swapYenChar(event) { host.sendKey(.char(swapped)); return }
+    if let key = Self.translateKey(event) { host.sendKey(key); return }
+    interpretKeyEvents([event])
+  }
+
+  private static func swapYenChar(_ event: NSEvent) -> String? {
+    guard event.keyCode == 93 else { return nil }
+    switch event.modifierFlags.intersection([.shift, .control, .option, .command]) {
+    case []: return "\\"
+    case .option: return "¥"
+    default: return nil
+    }
+  }
+
+  static func translateKey(_ event: NSEvent) -> Key? {
+    let flags = event.modifierFlags, shift = flags.contains(.shift)
+    if (event.keyCode == 36 || event.keyCode == 76) && flags.contains(.control) {
+      return .ctrl("enter")
+    }
+    if let special = uiSpecialKeys[event.keyCode] {
+      return event.keyCode == 48 ? (shift ? .backTab : .tab) : .named(special, shift: shift && shiftableSpecialKeys.contains(event.keyCode))
+    }
+    guard flags.contains(.control), let scalar = event.charactersIgnoringModifiers?.lowercased().unicodeScalars.first else { return nil }
+    return switch scalar {
+    case "m", "j": .enter
+    case "i": .tab
+    case "h": .backspace
+    case "[": .escape
+    case "a"..."z": .ctrl(String(scalar))
+    default: nil
+    }
+  }
+
+  private static func encodeTerminalBytes(_ event: NSEvent, applicationCursor: Bool) -> [UInt8]? {
+    let flags = event.modifierFlags
+    if event.keyCode == 48 && flags.contains(.shift) { return Array("\u{1b}[Z".utf8) }
+    if applicationCursor, let cursorFinal = terminalCursorKeys[event.keyCode] { return [0x1b, 0x4f, UInt8(ascii: cursorFinal)] }
+    if let special = terminalSpecialKeys[event.keyCode] { return Array(special.utf8) }
+    guard flags.contains(.control), let scalar = event.charactersIgnoringModifiers?.lowercased().unicodeScalars.first else { return nil }
+    return switch scalar {
+    case "a"..."z": [UInt8(scalar.value - 0x60)]
+    case "[": [27]
+    case "\\": [28]
+    case "]": [29]
+    case "^", "6": [30]
+    case "_", "-", "/": [31]
+    case "@", " ", "2": [0]
+    default: nil
+    }
+  }
+
+  private static let uiSpecialKeys: [UInt16: String] = [
+    36: "enter", 76: "enter", 48: "tab", 51: "backspace", 53: "escape", 117: "delete",
+    123: "left", 124: "right", 125: "down", 126: "up", 115: "home", 119: "end", 116: "pageUp", 121: "pageDown",
+    122: "f1", 120: "f2", 99: "f3", 118: "f4", 96: "f5", 97: "f6", 98: "f7", 100: "f8", 101: "f9", 109: "f10", 103: "f11", 111: "f12",
+  ]
+
+  private static let shiftableSpecialKeys: Set<UInt16> = [
+    36, 76, 123, 124, 125, 126, 115, 119, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
+  ]
+
+  private static let terminalCursorKeys: [UInt16: Unicode.Scalar] = [123: "D", 124: "C", 125: "B", 126: "A", 115: "H", 119: "F"]
+
+  private static let terminalSpecialKeys: [UInt16: String] = [
+    36: "\r", 76: "\r", 48: "\t", 51: "\u{7f}", 53: "\u{1b}", 117: "\u{1b}[3~",
+    123: "\u{1b}[D", 124: "\u{1b}[C", 125: "\u{1b}[B", 126: "\u{1b}[A",
+    115: "\u{1b}[H", 119: "\u{1b}[F", 116: "\u{1b}[5~", 121: "\u{1b}[6~",
+    122: "\u{1b}OP", 120: "\u{1b}OQ", 99: "\u{1b}OR", 118: "\u{1b}OS",
+    96: "\u{1b}[15~", 97: "\u{1b}[17~", 98: "\u{1b}[18~", 100: "\u{1b}[19~",
+    101: "\u{1b}[20~", 109: "\u{1b}[21~", 103: "\u{1b}[23~", 111: "\u{1b}[24~",
+  ]
+
+  func insertText(_ string: Any, replacementRange: NSRange) {
+    let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+    markedText = ""
+    needsDisplay = true
+    guard !text.isEmpty else { return }
+    if let sink = host.terminalSink { sink.write(Array(text.utf8)) }
+    else { for ch in text { host.sendKey(.char(String(ch))) } }
+  }
+
+  func handleCommand(_ selector: Selector) {
+    if let sink = host.terminalSink {
+      let bytes: String? = switch selector {
+      case #selector(insertNewline(_:)): "\r"
+      case #selector(insertTab(_:)): "\t"
+      case #selector(insertBacktab(_:)): "\u{1b}[Z"
+      case #selector(deleteBackward(_:)): "\u{7f}"
+      case #selector(cancelOperation(_:)): "\u{1b}"
+      default: nil
+      }
+      if let bytes { sink.write(Array(bytes.utf8)) }
+      return
+    }
+    let key: Key? = switch selector {
+    case #selector(insertNewline(_:)): .enter
+    case #selector(insertTab(_:)): .tab
+    case #selector(insertBacktab(_:)): .backTab
+    case #selector(deleteBackward(_:)): .backspace
+    case #selector(cancelOperation(_:)): .escape
+    default: nil
+    }
+    if let key { host.sendKey(key) }
+  }
+
+  func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+    markedText = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+    needsDisplay = true
+  }
+
+  func unmarkText() { markedText = ""; needsDisplay = true }
+  func selectedRange() -> NSRange { NSRange(location: markedText.utf16.count, length: 0) }
+  func markedRange() -> NSRange { markedText.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: markedText.utf16.count) }
+  func hasMarkedText() -> Bool { !markedText.isEmpty }
+  func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
+  func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+  func characterIndex(for point: NSPoint) -> Int { 0 }
+
+  func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+    guard let window else { return .zero }
+    let fonts = host.fonts(.window)
+    let rect = cursorRect ?? CGRect(x: gridOrigin.x, y: gridOrigin.y, width: fonts.cellWidth, height: fonts.cellHeight)
+    return window.convertToScreen(convert(rect, to: nil))
+  }
+}
+
+extension GridView: NSTextInputTraits {
+  var autocorrectionType: NSTextInputTraitType { get { .no } set {} }
+  var spellCheckingType: NSTextInputTraitType { get { .no } set {} }
+  var grammarCheckingType: NSTextInputTraitType { get { .no } set {} }
+  var smartQuotesType: NSTextInputTraitType { get { .no } set {} }
+  var smartDashesType: NSTextInputTraitType { get { .no } set {} }
+  var smartInsertDeleteType: NSTextInputTraitType { get { .no } set {} }
+  var textReplacementType: NSTextInputTraitType { get { .no } set {} }
+  var dataDetectionType: NSTextInputTraitType { get { .no } set {} }
+  var linkDetectionType: NSTextInputTraitType { get { .no } set {} }
+  var textCompletionType: NSTextInputTraitType { get { .no } set {} }
+  var inlinePredictionType: NSTextInputTraitType { get { .no } set {} }
+  var mathExpressionCompletionType: NSTextInputTraitType { get { .no } set {} }
+  var writingToolsBehavior: NSWritingToolsBehavior { get { .none } set {} }
 }

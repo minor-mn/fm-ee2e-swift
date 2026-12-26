@@ -1,47 +1,30 @@
 import FmEe2eUml
 import Foundation
 
-/// 右の窓の UML のタブ。左で開いているフォルダーのリポジトリの、一番上の .uml にある図（.puml）を並べる。
-/// Enter で、図を大きく出す別の窓を開く。左がローカルのときだけ使える（SSH・Container は案内を出す）。
-final class UmlPane: Pane {
-  /// 見るフォルダー（左で開いているフォルダー）。
+/// 右の窓の UML タブ。左ペインがローカルのときにリポジトリ最上位の .uml にある図（.puml）を並べる。
+final class UmlPane: RightPane {
   private var dir: String?
-
-  /// リポジトリの一番上のフォルダー。リポジトリの外なら nil。
   private(set) var root: String?
-
-  /// 図を置くフォルダー（[root]/.uml）。
   var umlDir: String? { root.map { p.join($0, ".uml") } }
-
   private var message: [String]?
-
-  /// 一覧の代わりに出す案内（左が SSH のときなど）。
   private var notice: [String]?
 
   override var title: String { "UML" }
-
   override var keepsEntriesWhileLoading: Bool { true }
-
   override var location: String { umlDir ?? dir ?? "" }
-
   override var accent: Rgb { colors.accent ?? colors.cyan }
-
   override var themeKey: ThemeKey { .uml }
-
   override var placeholder: [String]? { notice ?? message }
-
   override var headerText: String? { root.map { p.basename($0) } ?? "" }
-
   override var canGoUp: Bool { false }
-
   override var folderKey: String { umlDir ?? "" }
+  override var canMark: Bool { false }
 
   override func fetch() async throws -> [Entry] {
     guard notice == nil, let current = dir else {
       return []
     }
     let found = await Task.detached { umlFiles(current) }.value
-    // 待っている間に別のフォルダーに移っていたら、前の結果で上書きしない。
     if dir != current {
       return []
     }
@@ -56,7 +39,6 @@ final class UmlPane: Pane {
     }
   }
 
-  /// この Mac の [folder] を見る。
   func show(_ folder: String) async {
     if notice != nil || folder != dir {
       notice = nil
@@ -68,7 +50,6 @@ final class UmlPane: Pane {
     await load()
   }
 
-  /// 一覧の代わりに [notice] を出す。
   func showNotice(_ notice: [String]) async {
     if self.notice == nil {
       marks.clear()
@@ -79,18 +60,22 @@ final class UmlPane: Pane {
     await load()
   }
 
-  override var commands: [Operation: Command] {
-    notice != nil || root == nil ? [:] : [.enter: UmlOpen(), .reload: UmlReload()]
+  override func onLeftChanged(_ left: LeftPane) async {
+    if left is LeftTransfersPane { return }
+    if let local = left as? LeftLocalPane {
+      await show(local.dir)
+    } else {
+      await showNotice([tr("uml_pane.local_only")])
+    }
   }
 
-  private static let blockedKeys: Set<String> = ["backspace", "f2", "f3", "char:c", "char:m", "char: ", "char:　", "char:*"]
+  override func buildKeyMap(_ map: inout KeyMap, in workspace: Workspace) {
+    super.buildKeyMap(&map, in: workspace)
+    guard notice == nil, root != nil else { return }
+    map.bind(.enter, command: UmlOpen())
+    map.bind(.char("l"), command: UmlReload(), label: "reLoad")
+  }
 
-  /// 読むだけのタブなので、ファイルの操作・クリップボード・マークは使わない。
-  override func allowsKey(_ id: String) -> Bool { !Self.blockedKeys.contains(id) }
-
-  override var canMark: Bool { false }
-
-  /// 一覧の行は、.uml からのパス・図の種類・更新日時。
   override func drawRow(_ screen: Screen, _ entry: Entry, _ x: Int, _ y: Int, _ width: Int, _ style: Style, marked: Bool) {
     guard let file = entry.data as? UmlFile else {
       super.drawRow(screen, entry, x, y, width, style, marked: marked)
@@ -111,43 +96,49 @@ final class UmlPane: Pane {
 
 /// .uml の中の図のファイル。
 nonisolated struct UmlFile: Sendable {
-  /// .uml からのパス（class/01_user.puml など）。
   let path: String
   let modified: Date?
-
-  /// 中身から決めた図の種類。読めなければ nil。
   let kind: UmlKind?
 }
 
-/// [folder] を含むリポジトリの一番上のフォルダー（.git のあるフォルダー）と、その .uml の図。
-/// リポジトリの外なら root は nil、.uml がなければ files は nil。
-nonisolated func umlFiles(_ folder: String) -> (root: String?, files: [UmlFile]?) {
+private nonisolated func gitRootOf(_ folder: String) -> String? {
   let manager = FileManager.default
   var current = URL(fileURLWithPath: folder).standardizedFileURL
-  var root: URL?
   while true {
     if manager.fileExists(atPath: current.appendingPathComponent(".git").path) {
-      root = current
-      break
+      return current.path
     }
     let parent = current.deletingLastPathComponent()
-    if parent.path == current.path {
-      break
-    }
+    if parent.path == current.path { return nil }
     current = parent
   }
-  guard let root else {
-    return (nil, nil)
-  }
-  let uml = root.appendingPathComponent(".uml")
-  var isDir: ObjCBool = false
-  guard manager.fileExists(atPath: uml.path, isDirectory: &isDir), isDir.boolValue else {
-    return (root.path, nil)
-  }
-  return (root.path, listUmlFiles(uml.path))
 }
 
-/// [directory]（.uml）の中の図のファイル（下のフォルダーも含む。パスの順）。
+nonisolated func umlDirectoryOf(_ folder: String) -> (root: String?, uml: String?) {
+  let manager = FileManager.default
+  let directRoot = URL(fileURLWithPath: folder).standardizedFileURL.path
+  let directUml = p.join(directRoot, ".uml")
+  var isDir: ObjCBool = false
+  if manager.fileExists(atPath: directUml, isDirectory: &isDir), isDir.boolValue {
+    return (gitRootOf(folder) ?? directRoot, directUml)
+  }
+  if let root = gitRootOf(folder) {
+    let repoUml = p.join(root, ".uml")
+    var repoIsDir: ObjCBool = false
+    return (root, manager.fileExists(atPath: repoUml, isDirectory: &repoIsDir) && repoIsDir.boolValue ? repoUml : nil)
+  }
+  return (nil, nil)
+}
+
+nonisolated func hasUmlDirectory(_ folder: String) -> Bool {
+  umlDirectoryOf(folder).uml != nil
+}
+
+nonisolated func umlFiles(_ folder: String) -> (root: String?, files: [UmlFile]?) {
+  let found = umlDirectoryOf(folder)
+  return (found.root, found.uml.map(listUmlFiles))
+}
+
 nonisolated func listUmlFiles(_ directory: String) -> [UmlFile] {
   let manager = FileManager.default
   let uml = URL(fileURLWithPath: directory).standardizedFileURL
@@ -173,7 +164,6 @@ final class UmlOpen: EnterCommand {
       return
     }
     let file = (c.targets.first?.entry.data as? UmlFile)?.path
-    // 図の [[パス]] のリンクは、メインの窓の左のローカルで開く。
     let main = c.workspace as? MainView
     UmlWindows.shared.open(directory, file: file) { [weak main] path in main?.openFromUml(path) }
   }

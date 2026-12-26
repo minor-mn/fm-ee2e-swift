@@ -75,7 +75,6 @@ final class TerminalModal: Modal, SelectionSource {
   let waitAfterExit: (_ exitCode: Int) -> Bool
   let terminal: ShellTerminal
   private var session: ShellSession?
-  private var input: ShellInput?
 
   /// 終わったときの終了コード。動いている間は nil。
   private(set) var exitCode: Int?
@@ -115,15 +114,13 @@ final class TerminalModal: Modal, SelectionSource {
       return
     }
     // キーを送ったら、さかのぼっていた画面を今の画面に戻す。
-    let input = ShellInput(
-      terminal,
-      send: { [weak self, weak session] bytes in
+    app.host.terminalSink = TerminalSink(
+      terminal: terminal,
+      write: { [weak self, weak session] bytes in
         self?.back = 0
         session?.write(bytes)
       }
     )
-    self.input = input
-    app.host.inputFilter = { [weak self] bytes in self?.input?.filter(bytes) ?? bytes }
     app.requestRender()
   }
 
@@ -177,11 +174,7 @@ final class TerminalModal: Modal, SelectionSource {
 
   /// キーを、このアプリに戻す。
   private func release() {
-    if let input {
-      app.host.inputFilter = nil
-      input.dispose()
-      self.input = nil
-    }
+    app.host.terminalSink = nil
   }
 
   override func drawBody(_ screen: Screen, _ x: Int, _ y: Int, _ width: Int) {

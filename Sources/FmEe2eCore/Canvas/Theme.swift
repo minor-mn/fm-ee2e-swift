@@ -78,6 +78,21 @@ nonisolated struct ThemeColors: Sendable {
 
   /// タブの枠・見出しの色。[accent] がなければ [fallback] の色。
   func accent(or fallback: KeyPath<ThemeColors, Rgb>) -> Rgb { accent ?? self[keyPath: fallback] }
+
+  /// 選んでいる行のカーソルの既定の不透明度（20%透過）。設定で #RRGGBBAA のように明示したときはその alpha を優先する。
+  static let defaultCursorOpacity = 0.8
+
+  /// カーソル行の背景色。フォーカス時は既定で 20% 透過（不透明度 0.8）、非フォーカス時は不透明度 0.2。
+  func cursorBackground(_ color: Rgb, focused: Bool = true) -> Rgb {
+    guard focused else { return color.withOpacity(0.2) }
+    return alphas[color.opaque.value] == nil ? color.withOpacity(Self.defaultCursorOpacity) : color
+  }
+
+  /// AppKit 直接描画（UML 窓など）向けのカーソル行の不透明度。
+  func cursorAlpha(_ color: Rgb, focused: Bool = true) -> Double {
+    guard focused else { return 0.35 }
+    return alphas[color.opaque.value] ?? Self.defaultCursorOpacity
+  }
 }
 
 /// 背景画像の置き方。

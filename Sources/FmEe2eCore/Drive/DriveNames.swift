@@ -41,12 +41,7 @@ struct DriveNames {
 
   /// 暗号化した名前 [encrypted] から作る本体の名前の、拡張子の前まで。
   private static func hash(_ encrypted: String) -> String {
-    let digest = Data(SHA256.hash(data: Data(encrypted.utf8)))
-    let encoded = digest.base64EncodedString()
-      .replacingOccurrences(of: "+", with: "-")
-      .replacingOccurrences(of: "/", with: "_")
-      .replacingOccurrences(of: "=", with: "")
-    return String(encoded.prefix(hashLength))
+    String(Data(SHA256.hash(data: Data(encrypted.utf8))).base64UrlEncodedString().prefix(hashLength))
   }
 
   /// [name] を置くときの本体の名前と、長すぎるときは名前ファイルに書く暗号化した名前。

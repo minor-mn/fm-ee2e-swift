@@ -11,7 +11,7 @@ struct ContainerProjectStorageTests {
     let home = p.join(base, "home")
     let root = p.join(base, "project")
     try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(atPath: p.join(root, ".fm-ee2e", "containers"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
     let original = ProcessInfo.processInfo.environment["HOME"]!
     setenv("HOME", home, 1)
     defer {
@@ -34,27 +34,19 @@ struct ContainerProjectStorageTests {
     """
   }
 
-  @Test("以前の形のプロジェクトは、名前で ~/.config に写して一覧を名前に書き換える")
-  func migratesLegacy() throws {
+  @Test("プロジェクトの作成設定を ~/.config に名前で保存して読み戻せる")
+  func savesAndReadsProject() throws {
     try withTemporaryHome { home, root in
-      try definition("app", "app").write(toFile: p.join(root, ".fm-ee2e", "containers", "app.json5"), atomically: true, encoding: .utf8)
-      try definition("redis", "career-redis").write(toFile: p.join(root, ".fm-ee2e", "containers", "redis.json5"), atomically: true, encoding: .utf8)
-      try #"{containers: ["app.json5", "redis.json5"], aws_profile: "dev"}"#.write(toFile: NativeContainerProject.settings(root), atomically: true, encoding: .utf8)
-      // 共通のコンテナの設定がすでにあれば、そちらを残す。
-      try FileManager.default.createDirectory(atPath: NativeContainerProject.containersDirectory, withIntermediateDirectories: true)
-      let shared = definition("cache", "career-redis")
-      try shared.write(toFile: NativeContainerProject.definitionFile("career-redis"), atomically: true, encoding: .utf8)
-
-      let project = try NativeContainerProject.read(root)
-      #expect(project.definitions.map(\.name) == ["app", "career-redis"])
-      #expect(project.definitions.map(\.service) == ["app", "cache"])
-      #expect(project.awsProfile == "dev")
+      let defs = [
+        NativeContainerDefinition(service: "app", name: "app", image: "busybox", create: ["create", "--name", "app", "busybox"], prepare: [], problem: nil),
+        NativeContainerDefinition(service: "redis", name: "career-redis", image: "redis:7", create: ["create", "--name", "career-redis", "redis:7"], prepare: [], problem: nil),
+      ]
+      try NativeContainerProject(root: root, definitions: defs, awsProfile: "dev").save()
+      let loaded = try NativeContainerProject.read(root)
+      #expect(loaded.definitions.map(\.name) == ["app", "career-redis"])
+      #expect(loaded.definitions.map(\.service) == ["app", "redis"])
+      #expect(loaded.awsProfile == "dev")
       #expect(NativeContainerProject.definitionFile("app") == p.join(home, ".config", "fm-ee2e", "containers", "app.json5"))
-      #expect(FileManager.default.fileExists(atPath: NativeContainerProject.definitionFile("app")))
-      let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: NativeContainerProject.settings(root))), options: [.json5Allowed]) as? [String: Any]
-      #expect(saved?["containers"] as? [String] == ["app", "career-redis"])
-      // 古いファイルは残す。
-      #expect(FileManager.default.fileExists(atPath: p.join(root, ".fm-ee2e", "containers", "app.json5")))
     }
   }
 

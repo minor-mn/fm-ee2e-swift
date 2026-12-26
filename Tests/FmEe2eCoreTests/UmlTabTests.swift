@@ -37,6 +37,49 @@ struct UmlTabTests {
     try FileManager.default.removeItem(atPath: p.join(root, ".git"))
     #expect(umlFiles(p.join(root, "src")).root == nil)
   }
+
+  @MainActor
+  @Test(".uml がある場所でのみ UML ペインを表示でき、移動や削除で無くなったら次のペイン（末尾なら先頭ペイン）へ移る")
+  func visibilityAndFallbackOnMissingUml() async throws {
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("fm-uml-vis-" + UUID().uuidString).path
+    let withUml = p.join(temp, "with-uml")
+    let withoutUml = p.join(temp, "without-uml")
+    defer { try? FileManager.default.removeItem(atPath: temp) }
+    try FileManager.default.createDirectory(atPath: p.join(withUml, ".uml"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: withoutUml, withIntermediateDirectories: true)
+
+    // 1. uml の後ろに次のペイン (.ssh) がある設定: [.container, .uml, .ssh, .local]
+    let mainMiddle = MainView(App(CanvasHost()), config: AppConfig(rightTabs: [.container, .uml, .ssh, .local], leftTabs: [.local]))
+    await mainMiddle.local.goTo(withoutUml)
+    mainMiddle.notifyLeftChanged()
+    // .uml が無いディレクトリでは Tab を一周回しても .uml にならない。
+    for _ in 0..<5 {
+      mainMiddle.switchRightTab()
+      #expect(mainMiddle.rightMode != .uml)
+    }
+
+    // .uml があるディレクトリへ移動すると Tab で .uml に入れる。
+    await mainMiddle.local.goTo(withUml)
+    mainMiddle.notifyLeftChanged()
+    while mainMiddle.rightMode != .uml { mainMiddle.switchRightTab() }
+    #expect(mainMiddle.rightMode == .uml)
+
+    // UML 表示のまま .uml が無いディレクトリへ移動すると、次のペイン (.ssh) に切り替わる。
+    await mainMiddle.local.goTo(withoutUml)
+    mainMiddle.notifyLeftChanged()
+    #expect(mainMiddle.rightMode == .ssh)
+
+    // 2. uml が設定の末尾にある場合: [.container, .ssh, .local, .uml] → .uml を削除すると最も若いペイン (.container) に切り替わる。
+    let mainLast = MainView(App(CanvasHost()), config: AppConfig(rightTabs: [.container, .ssh, .local, .uml], leftTabs: [.local]))
+    await mainLast.local.goTo(withUml)
+    mainLast.notifyLeftChanged()
+    while mainLast.rightMode != .uml { mainLast.switchRightTab() }
+    #expect(mainLast.rightMode == .uml)
+
+    try FileManager.default.removeItem(atPath: p.join(withUml, ".uml"))
+    mainLast.notifyLeftChanged()
+    #expect(mainLast.rightMode == .container)
+  }
 }
 
 /// UML の窓: 参加者・クラスの [[パス]] を E で開く（メインの窓に渡すパス）。

@@ -1,3 +1,5 @@
+import Foundation
+
 final class ShellCell {
   init(_ text: String = " ", _ style: Style = ShellTerminal.plain) {
     self.text = text
@@ -50,9 +52,17 @@ final class ShellTerminal {
   var cursorVisible = true
   var applicationCursor = false
   var bracketedPaste = false
+  private enum ParseState {
+    case ground
+    case escape
+    case csi
+    case string
+    case charset
+  }
+
   private var inverse = false
   private var style = ShellTerminal.plain
-  private var state = ""
+  private var state = ParseState.ground
   private var sequence = ""
 
   /// [sequence] の文字数（毎回数え直さないため）。
@@ -107,9 +117,9 @@ final class ShellTerminal {
   func write(_ text: String) {
     for scalar in text.unicodeScalars {
       let rune = Int(scalar.value)
-      if state == "string" {
+      if state == .string {
         if rune == 7 || (stringEscape && rune == 0x5c /* \ */) {
-          state = ""
+          state = .ground
           osc(sequence)
         } else if rune != 27
           && (sequenceLength < 4096
@@ -121,17 +131,17 @@ final class ShellTerminal {
         continue
       }
       if rune == 27 {
-        state = "escape"
+        state = .escape
         clearSequence()
         continue
       }
-      if state == "escape" {
-        state = ""
+      if state == .escape {
+        state = .ground
         switch scalar {
         case "[":
-          state = "csi"
+          state = .csi
         case "]", "P", "^", "_":
-          state = "string"
+          state = .string
           stringEscape = false
           // OSC（]）だけ中身を読む。
           clearSequence()
@@ -139,7 +149,7 @@ final class ShellTerminal {
             appendSequence("-")
           }
         case "(", ")", "*", "+", "#", "%":
-          state = "charset"
+          state = .charset
         case "7":
           save()
         case "8":
@@ -158,18 +168,18 @@ final class ShellTerminal {
         }
         continue
       }
-      if state == "charset" {
-        state = ""
+      if state == .charset {
+        state = .ground
         continue
       }
-      if state == "csi" {
+      if state == .csi {
         if rune >= 0x40 && rune <= 0x7e {
           csi(String(scalar), sequence)
-          state = ""
+          state = .ground
         } else if sequenceLength < 256 {
           appendSequence(scalar)
         } else {
-          state = ""
+          state = .ground
         }
         continue
       }
@@ -598,3 +608,29 @@ final class ShellTerminal {
 
 /// [value] を [low]〜[high] に収める。
 private func clamp(_ value: Int, _ low: Int, _ high: Int) -> Int { min(max(value, low), high) }
+
+/// 組み込み端末で動くエディタ（uim）どうしで共有するレジスタ（OSC 7520）。
+enum SharedRegister {
+  struct Content: Equatable {
+    let linewise: Bool
+    let data: Data
+  }
+
+  static var content: Content?
+  static let osc = "7520"
+  static let limit = 16 << 20
+
+  static func handle(_ parts: [Substring]) -> String? {
+    let command = parts.count > 1 ? parts[1] : ""
+    if command == "set" && parts.count == 4 && (parts[2] == "line" || parts[2] == "char"),
+      let data = Data(base64Encoded: String(parts[3]))
+    {
+      content = Content(linewise: parts[2] == "line", data: data)
+    } else if command == "get" && parts.count == 2 {
+      let head = "\u{1b}]\(osc);"
+      guard let content else { return head + "empty\u{07}" }
+      return head + (content.linewise ? "line;" : "char;") + content.data.base64EncodedString() + "\u{07}"
+    }
+    return nil
+  }
+}

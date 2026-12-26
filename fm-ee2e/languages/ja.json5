@@ -90,14 +90,15 @@
         "               (右が git status のときは Git コマンド。左で押すと左のファイルに",
         "                git add / restore / rm を、ファイルの状態に合わせて出す)",
         "               カーソルとマークの候補が複数ならマークだけ、1件ならカーソル",
-        "               G の転送は裏で動く。送っている間は下の帯の右に向きの矢印が点滅し、1.5秒で終わらなければ転送先の側が転送タブ（転送の一覧）に切り替わる",
+        "               G の転送は裏で動く。送っている間は下の帯の右に向きの矢印が点滅し、3秒で終わらなければ転送先の側が転送タブ（転送の一覧）に切り替わる",
         "               転送タブの G は、カーソル (マークがあればマーク) の転送・項目の cancel・retry と、送っている転送をまるごと止める cancel running をメニューに出す",
         "               転送タブの F12 (Clear) は、終わった転送を確認なしで履歴から消す (送っている・待っている転送は残す)",
         "               転送タブで Enter を押すと、切り替わる前のタブに戻る (転送は裏で続く)",
         "D / Del        削除 (ゴミ箱へ移動。SSH は rm で削除)",
         "A              権限変更",
         "S              シェル (コマンドを入れて枠の中で実行。終わったら Enter で戻る)",
-        "               入力欄で Shift+Enter なら、ブックマーク (B の一覧) に入れてから実行",
+        "               入力欄で Shift+Enter なら改行、Ctrl+Enter ならブックマーク (B の一覧) に入れてから実行",
+        "Shift+S        並び順を切り替え (ファイル名の昇順 / 日付の新しい順。フォルダーは常に先)",
         "B              コマンドのブックマーク (Enter: シェルの入力欄に入れる / E: 名前・コマンドを直す / D: 消す)",
         "E              エディタ ($EDITORがなければvim固定)",
         "R              名前の変更",
@@ -263,6 +264,7 @@
       close: "閉じる",
       complete: "補完",
       history: "履歴",
+      newline: "改行",
       decide: "決定",
       move: "移動",
       toggle: "切替",
@@ -274,11 +276,6 @@
     cancel: "キャンセル",
     // 入力の候補が収まらないとき
     more_candidates: "…ほか{count}件",
-    // 実行ファイルの引数
-    exec: {
-      title: "実行",
-      arguments: "引数",
-    },
     // パーミッション
     mode: {
       title: "パーミッション",
@@ -419,13 +416,13 @@
   // シェル
   shell: {
     title: "シェル",
-    // Shift+Enter の案内
+    // Ctrl+Enter の案内
     bookmark: "Bookmark&OK",
   },
   // コマンドのブックマーク（B）
   bookmarks: {
     title: "ブックマーク",
-    empty: "ブックマークがありません。S の入力欄で Shift+Enter で実行すると、ブックマークします。",
+    empty: "ブックマークがありません。S の入力欄で Ctrl+Enter で実行すると、ブックマークします。",
     hint_run: "シェルに入れる",
     hint_edit: "編集",
     hint_delete: "削除",
@@ -511,11 +508,13 @@
     read_only_archive: "圧縮ファイルの中では使えません（読むだけです）。",
   },
   pane: {
-    // 一覧の読み込み中・失敗・空
+    // 一覧の読み込み中・失敗・空・並び順
     loading: "読み込み中…",
     load_failed: "読み込めません: {message}",
     reload_hint: "L: 再読み込み",
     empty_folder: "このフォルダーは空です",
+    sort_name: "並び順: ファイル名 (昇順)",
+    sort_date: "並び順: 日付 (新しい順)",
   },
   ssh_pane: {
     // SSH のパネルに何も出せないときの表示
@@ -673,6 +672,7 @@
       new_name: "今の場所（HEAD）に付けるタグの名前",
       name_required: "タグ名を入力してください。",
       invalid_name: "「{name}」はタグ名に使えません。",
+      already_exists: "タグ「{name}」はすでにあります。",
     },
     // git push tag
     push_tag: {
@@ -692,10 +692,17 @@
       mark: "マーク",
       open: "開く",
       edit: "作者・メッセージを直す",
+      tag: "タグを付ける",
       delete: "消す",
+      push_tag: "push",
       back: "戻る",
       // ブランチの一覧の Enter
       switch: "切り替える",
+    },
+    tag_prompt: "このコミットに付けるタグの名前",
+    push_tag: {
+      message: "リモート {remote} にタグ {name} を push します。",
+      yes: "push する",
     },
     // ブランチを消す（git branch -d・-D）
     delete_branches: {

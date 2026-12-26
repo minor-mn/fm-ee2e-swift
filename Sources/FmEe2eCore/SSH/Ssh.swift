@@ -7,7 +7,7 @@ import Foundation
 ///
 /// [via] があれば、その接続先で ssh を実行してつなぐ（その接続先の ~/.ssh/config と鍵を使う）。
 /// そのときの [controlPath] は [via] の接続先のパスで、scp の転送はできない。
-class Ssh {
+final class Ssh: RemoteShell {
   init(_ host: String, _ controlPath: String, via: Ssh? = nil) {
     self.host = host
     self.controlPath = controlPath
@@ -17,8 +17,8 @@ class Ssh {
   static let executable = "/usr/bin/ssh"
   static let scpExecutable = "/usr/bin/scp"
 
-  /// ファイル操作を実行するプログラム。Container は container exec に差し替える。
   var executionPath: String { Ssh.executable }
+  var historyNamespace: String { "ssh" }
 
   /// ~/.ssh/config の Host 名。
   let host: String
@@ -117,85 +117,22 @@ class Ssh {
     return result.stdoutData
   }
 
-  /// リモートの [path] を、手元の [local] に書き出す（cat の出力を、読めた分ずつ書く）。失敗したら [SshException]。
-  /// [started] には、途中でやめる関数を渡す。やめたら [CancellationError] を投げる。
-  func download(_ path: String, to local: String, started: (_ stop: @escaping () -> Void) -> Void = { _ in }) async throws {
-    guard FileManager.default.createFile(atPath: local, contents: nil) else {
-      throw FileSystemException(tr("ssh.cannot_create_file"), local)
-    }
-    let file = try FileHandle(forWritingTo: URL(fileURLWithPath: local))
-    defer {
-      try? file.close()
-    }
-    let process = try RunningProcess(executionPath, try downloadArgs(path))
-    var writeError: (any Error)?
-    var err = Data()
-    process.onStdout = { [weak process] data in
-      guard writeError == nil else { return }
-      do {
-        try file.write(contentsOf: data)
-      } catch {
-        writeError = error
-        process?.kill()
-      }
-    }
-    process.onStderr = { err.append($0) }
-    process.closeStdin()
-    var stopped = false
-    started { [weak process] in
-      stopped = true
-      process?.kill()
-    }
-    let code = await process.exitCode
-    await process.waitForOutput()
-    if stopped {
-      throw CancellationError()
-    }
-    if let writeError {
-      throw writeError
-    }
-    if code != 0 {
-      let message = String(decoding: err, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-      throw SshException(message.isEmpty ? tr("ssh.exit_code", ["code": code]) : message)
-    }
-  }
-
   func downloadArgs(_ path: String) throws -> [String] {
-    try wrap(options + ["--", host, "sh -c \(try shellWord("cat \(shQuote(path))"))"])
+    try wrap(options + ["--", host, "sh -c \(try shellWord("cat -- \(shQuote(path))"))"])
   }
-
-  /// [run] の出力から、最後の改行を除いた文字列。
-  private func runLine(_ script: String) async throws -> String {
-    var text = String(decoding: try await run(script), as: UTF8.self)
-    if text.unicodeScalars.last == "\n" {
-      text = String(text.unicodeScalars.dropLast())
-    }
-    return text
-  }
-
-  /// ログインしたときのフォルダー（ホーム）。
-  func home() async throws -> String { try await runLine("pwd") }
-
-  /// 移動先が存在するディレクトリであることを確認し、リモートの絶対パスを返す。
-  func directory(_ path: String) async throws -> String { try await runLine("cd \(shQuote(path)) && pwd -P") }
 
   /// 一覧で開いている場所から、[file] をエディタ（接続先の $EDITOR、なければ vim）で開く。認証済みの接続を共有する。
-  /// $EDITOR は、ssh でログインしたときと同じく、ログインシェルを対話モードで起動して読み込んだ設定から取る。
-  /// エディタは sh から起動するので、ログインシェルが zsh や fish でもよい。
   func interactiveArgs(_ dir: String, file: String) throws -> [String] {
     let editor = "exec sh -c \(shQuote("exec ${EDITOR:-vim} \"$1\"")) sh \(shQuote(file))"
     return try ttyArgs(dir, "exec \"${SHELL:-/bin/sh}\" -l -i -c \(shQuote(editor))")
   }
 
-  /// 一覧で開いている場所で、[command] をログインシェルに実行させる。ssh でログインしたときと同じ環境変数になるよう、
-  /// 対話モード（-i）で起動して、対話シェルでだけ読む設定（~/.bashrc の後半など）も読み込む。
-  /// コマンドは -c で渡すので、接続先のヒストリーには残らない。
+  /// 一覧で開いている場所で、[command] をログインシェルに実行させる。
   func commandArgs(_ dir: String, _ command: String) throws -> [String] {
     try ttyArgs(dir, "exec \"${SHELL:-/bin/sh}\" -l -i -c \(shQuote(command))")
   }
 
-  /// 接続先の `sh -c` で git を [args] で実行する引数。[tty] なら端末を割り当てる（push の認証などを聞かれても答えられるように）。
-  /// [dir] があれば、そこへ移ってから実行する（git -C が使えない古い git のため）。
+  /// 接続先の `sh -c` で git を [args] で実行する引数。
   func gitArgs(_ args: [String], dir: String? = nil, tty: Bool = false) throws -> [String] {
     try wrap(
       options + (tty ? ["-tt"] : [])
@@ -204,98 +141,9 @@ class Ssh {
     )
   }
 
-  /// [dir] があればそこへ移って、git を [args] で実行する sh のスクリプト。
-  func gitScript(_ args: [String], dir: String?) -> String {
-    (dir.map { "cd \(shQuote($0)) && " } ?? "") + "exec git \(args.map(shQuote).joined(separator: " "))"
-  }
-
   /// 端末を割り当てて、[dir] で [script] を `sh -c` に実行させる引数。
   private func ttyArgs(_ dir: String, _ script: String) throws -> [String] {
-    try wrap(options + ["-tt", "--", host, "sh -c \(try shellWord("cd \(shQuote(dir)) && \(script)"))"], tty: true)
-  }
-
-  /// [dir] の項目（隠しファイルを含む。. と .. は含めない）。
-  func list(_ dir: String) async throws -> [RemoteEntry] {
-    let out = try await run(
-      "cd \(shQuote(dir)) || exit 1; LC_ALL=C ls -la; printf '\\0'; "
-        + "for f in .* *; do [ -e \"$f\" ] || [ -L \"$f\" ] || continue; case $f in .|..) continue;; esac; "
-        + "if [ -d \"$f\" ]; then printf 'd%s\\0' \"$f\"; else printf 'f%s\\0' \"$f\"; fi; done"
-    )
-    return parseRemoteList(out, Date())
-  }
-
-  /// [dir] のファイルシステムの容量（バイト）と、接続先のメモリ（Linux の /proc/meminfo。なければ読まない）。
-  func usage(_ dir: String) async throws -> DiskUsage? {
-    let out = String(decoding: try await run("df -kP \(shQuote(dir)); s=$?; printf '\\0'; cat /proc/meminfo 2>/dev/null; exit $s"), as: UTF8.self)
-    let parts = out.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-    let disk = parseDf(parts[0])
-    let memory = parts.count > 1 ? parseMeminfo(parts[1]) : nil
-    if disk == nil && memory == nil {
-      return nil
-    }
-    return DiskUsage(total: disk?.total, used: disk?.used, free: disk?.free, memory: memory)
-  }
-
-  /// 接続先で使える圧縮の形式。zip は zip コマンド、tar.gz・tar.xz は tar と gzip・xz があるとき。
-  func archiveFormats() async throws -> [ArchiveFormat] {
-    let out = try await runLine(
-      "has() { command -v \"$1\" >/dev/null 2>&1; }; "
-        + "has zip && echo zip; has tar && has gzip && echo tar.gz; has tar && has xz && echo tar.xz; true"
-    )
-    let names = Set(out.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-    return ArchiveFormat.allCases.filter { names.contains($0.label) }
-  }
-
-  /// 接続先で、[paths] をまとめて [output] に [format] で圧縮する。中の名前は各項目の名前から始める。
-  /// 項目は別々のフォルダーにあってよい。失敗したら作りかけの [output] を消す。
-  func compress(_ paths: [String], _ output: String, _ format: ArchiveFormat) async throws {
-    // 「-」で始まる名前をオプションと誤認させない。
-    func name(_ path: String) -> String {
-      let base = PathContext.posix.basename(path)
-      return shQuote(base.hasPrefix("-") ? "./\(base)" : base)
-    }
-
-    let script: String
-    switch format {
-    // zip には tar の -C がないので、項目ごとにそのフォルダーへ移って書き足す。-y はシンボリックリンクをそのまま入れる。
-    case .zip:
-      script = paths.map {
-        "(cd \(shQuote(PathContext.posix.dirname($0))) && zip -q -r -y \(shQuote(output)) \(name($0)))"
-      }.joined(separator: " && ")
-    default:
-      script = (["tar -c \(format.tarOptions.joined(separator: " ")) -f \(shQuote(output))"]
-        + paths.map { "-C \(shQuote(PathContext.posix.dirname($0))) \(name($0))" }).joined(separator: " ")
-    }
-    try await run("{ \(script); } || { rm -f \(shQuote(output)); exit 1; }")
-  }
-
-  // パスはどれも絶対パスなので、「-」で始まってオプションと間違われることはない。
-
-  func mkdir(_ path: String) async throws { try await run("mkdir \(shQuote(path))") }
-
-  func touch(_ path: String) async throws { try await run("touch \(shQuote(path))") }
-
-  func move(_ from: String, _ to: String) async throws { try await run("mv \(shQuote(from)) \(shQuote(to))") }
-
-  func copy(_ from: String, _ to: String) async throws { try await run("cp -R \(shQuote(from)) \(shQuote(to))") }
-
-  /// 消す（ゴミ箱はない）。
-  func remove(_ paths: [String]) async throws { try await run("rm -rf \(paths.map(shQuote).joined(separator: " "))") }
-
-  func chmod(_ mode: Int, _ path: String) async throws { try await run("chmod \(String(mode, radix: 8)) \(shQuote(path))") }
-
-  func exists(_ path: String) async throws -> Bool {
-    !(try await run("if [ -e \(shQuote(path)) ] || [ -L \(shQuote(path)) ]; then printf 1; fi")).isEmpty
-  }
-
-  /// フォルダー（フォルダーへのシンボリックリンクを含む）か。
-  func isDirectory(_ path: String) async throws -> Bool {
-    !(try await run("if [ -d \(shQuote(path)) ]; then printf 1; fi")).isEmpty
-  }
-
-  /// 転送完了後に置き換えるため、送り先と同じファイルシステムに一時領域を作る。
-  func transferTemp(_ parent: String) async throws -> String {
-    try await runLine("mktemp -d \(shQuote(PathContext.posix.join(parent, ".fm-ee2e-scp.XXXXXX")))")
+    try wrap(options + ["-tt", "--", host, "sh -c \(try shellWord("cd -- \(shQuote(dir)) && \(script)"))"], tty: true)
   }
 
   /// リモートの [path] を scp で指す形（host:path）。scp -O はパスをリモートのシェルに渡す。
@@ -331,48 +179,16 @@ nonisolated struct SshException: Error, CustomStringConvertible {
 
 /// リモートの一覧の1項目。
 nonisolated struct RemoteEntry: Sendable {
-  init(
-    name: String,
-    isDir: Bool,
-    isLink: Bool = false,
-    size: Int? = nil,
-    modified: Date? = nil,
-    mode: Int? = nil,
-    permissions: String? = nil,
-    owner: String? = nil,
-    group: String? = nil,
-    linkTarget: String? = nil
-  ) {
-    self.name = name
-    self.isDir = isDir
-    self.isLink = isLink
-    self.size = size
-    self.modified = modified
-    self.mode = mode
-    self.permissions = permissions
-    self.owner = owner
-    self.group = group
-    self.linkTarget = linkTarget
-  }
-
   let name: String
-
-  /// フォルダー（フォルダーへのシンボリックリンクを含む）。
   let isDir: Bool
-  let isLink: Bool
-  let size: Int?
-  let modified: Date?
-
-  /// パーミッション（setuid などを含む下位12ビット）。
-  let mode: Int?
-
-  /// ls -l の形（drwxr-xr-x）。
-  let permissions: String?
-  let owner: String?
-  let group: String?
-
-  /// シンボリックリンクなら、ls -l の「名前 -> 先」の先（書かれたまま。相対のこともある）。
-  let linkTarget: String?
+  var isLink = false
+  var size: Int?
+  var modified: Date?
+  var mode: Int?
+  var permissions: String?
+  var owner: String?
+  var group: String?
+  var linkTarget: String?
 }
 
 /// POSIX sh の1語として、' で囲む。
@@ -381,23 +197,9 @@ nonisolated func shQuote(_ s: String) -> String { "'\(s.replacingOccurrences(of:
 /// リモートのログインシェル（sh・bash・zsh・fish）が1語として読む形。特殊な文字の前に \ を付ける。
 /// 改行は \ を付けても消えてしまうので扱えない。
 nonisolated func shellWord(_ s: String) throws -> String {
-  if s.unicodeScalars.contains("\n") {
-    throw SshException(tr("ssh.newline_in_name"))
-  }
-  if s.isEmpty {
-    return "''"
-  }
-  var out = String.UnicodeScalarView()
-  for c in s.unicodeScalars {
-    if isRegExpSpace(c) || "\\'\"$`&|;<>(){}[]*?~#^%".unicodeScalars.contains(c) {
-      out.append("\\")
-    }
-    out.append(c)
-  }
-  return String(out)
+  if s.unicodeScalars.contains("\n") { throw SshException(tr("ssh.newline_in_name")) }
+  return s.isEmpty ? "''" : escapeShellWord(s, extra: "^%".unicodeScalars)
 }
-
-private nonisolated let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 /// LC_ALL=C の ls -l の1行（GNU・BSD・BusyBox）。デバイスファイルはサイズの代わりに「8, 1」が出る。
 private nonisolated let lsLine = try! Regex(
@@ -457,7 +259,7 @@ nonisolated func parseRemoteList(_ out: Data, _ now: Date) -> [RemoteEntry] {
       isDir: isDir,
       isLink: regexGroup(m, 1) == "l",
       size: isDir ? nil : Int(regexGroup(m, 5)!),
-      modified: parseDate(regexGroup(m, 6)!, regexGroup(m, 7)!, regexGroup(m, 8)!, now),
+      modified: parseLsDate(regexGroup(m, 6)!, regexGroup(m, 7)!, regexGroup(m, 8)!, now),
       mode: parseMode(regexGroup(m, 2)!),
       permissions: "\(regexGroup(m, 1)!)\(regexGroup(m, 2)!)",
       owner: regexGroup(m, 3),
@@ -465,23 +267,6 @@ nonisolated func parseRemoteList(_ out: Data, _ now: Date) -> [RemoteEntry] {
       linkTarget: targets[Array(name.utf8)]
     )
   }
-}
-
-/// ls -l の「Oct 28 06:50」（半年以内）か「Oct 28  2025」。年がなければ、未来にならない年にする。
-private nonisolated func parseDate(_ month: String, _ day: String, _ timeOrYear: String, _ now: Date) -> Date? {
-  let m = (months.firstIndex(of: month) ?? -1) + 1
-  let d = Int(day)!
-  if m == 0 {
-    return nil
-  }
-  if !timeOrYear.contains(":") {
-    return localDateTime(Int(timeOrYear)!, m, d)
-  }
-  let parts = timeOrYear.split(separator: ":").map { Int($0)! }
-  let (hour, minute) = (parts[0], parts[1])
-  let year = yearOf(now)
-  let date = localDateTime(year, m, d, hour, minute)
-  return date > now.addingTimeInterval(86400) ? localDateTime(year - 1, m, d, hour, minute) : date
 }
 
 /// 「rwxr-sr-t」を下位12ビットにする。

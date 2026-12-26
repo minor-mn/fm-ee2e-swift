@@ -230,13 +230,7 @@ func parseSequence(_ lines: [UmlLine]) -> (SequenceDiagram, [UnsupportedLine]) {
     }
     let (declaration, link) = extractLink(text)
     if let (kind, name, alias) = matchParticipant(declaration) {
-      // "表示名" as 名前 と、名前 as "表示名" の両方を読む。
-      let (id, label): (String, String) =
-        if let alias {
-          name.hasPrefix("\"") ? (unquote(alias), unquote(name)) : (unquote(name), unquote(alias))
-        } else {
-          (unquote(name), unquote(name))
-        }
+      let (id, label) = resolveUmlAlias(name, alias)
       let i = participant(id, unescape(label), kind)
       if let link {
         diagram.participants[i].link = link

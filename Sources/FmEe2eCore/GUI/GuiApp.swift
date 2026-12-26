@@ -1,5 +1,26 @@
 import AppKit
 
+func loadConfig() async -> (AppConfig, String?) {
+  do { return (try await AppConfig.load(), nil) }
+  catch { return (AppConfig(), tr("run_app.config_unreadable", ["error": errorMessage(error)])) }
+}
+
+func showMissingFonts(_ app: App, _ appearance: Appearance) {
+  guard !appearance.missingFonts.isEmpty else { return }
+  app.showStatus(tr("run_app.missing_fonts", ["fonts": appearance.missingFonts.joined(separator: tr("run_app.font_separator"))]))
+}
+
+func runMain(_ host: CanvasHost, _ config: AppConfig, _ configError: String?, started: (MainView) -> Void) async {
+  Appearance.current = config.appearance
+  let app = App(host)
+  let main = MainView(app, config: config)
+  if let configError { Task { await app.showError(configError) } }
+  showMissingFonts(app, config.appearance)
+  started(main)
+  await app.run(main)
+  await deleteOpenTemps()
+}
+
 public func runFmEe2eGUI() -> Never {
   importLoginEnvironment()
   // 左の窓は今いるフォルダーで始まる。Finder や Dock から起動すると、今いるフォルダーが / になるので、
@@ -54,17 +75,26 @@ private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
   /// 終了する（⌘Q・窓を閉じる・メニューや Dock の終了）。
   private var requestQuit: (() -> Void)?
 
-  private var host: GuiHost?
+  private var host: CanvasHost?
   private var main: MainView?
 
   /// 窓の後ろをぼかす view（appearance.window.blur）。
   private var blurView: NSVisualEffectView?
 
-  /// 最後に読んだ設定ファイルの中身（なければ nil）。前面に戻ったとき、これと比べて変わっていれば読み直す。
-  private var configData: Data?
+  /// 設定ファイル・文言ファイルの最終更新メタデータ（前面復帰のたびに全文を読むのを避ける）。
+  private struct FileStamp: Equatable {
+    let exists: Bool
+    let size: Int
+    let modified: Date?
 
-  /// 最後に読んだ文言のファイルの中身。設定ファイルと同じく、変わっていれば読み直す。
-  private var stringsData: Data?
+    static func of(_ path: String) -> FileStamp {
+      let s = statPath(path)
+      return FileStamp(exists: s.type != .notFound, size: s.size, modified: s.modified)
+    }
+  }
+
+  private var configStamp = FileStamp(exists: false, size: 0, modified: nil)
+  private var stringsStamp = FileStamp(exists: false, size: 0, modified: nil)
 
   /// 今の画面の言葉（設定の language）。
   private var language = "ja"
@@ -81,18 +111,18 @@ private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
   private func start() async {
     // 設定ファイルの誤りの文も文言のファイルから作るので、先に日本語を読み、設定の言葉が違えば読み直す。
     var stringsError = Strings.load(language)
-    configData = FileManager.default.contents(atPath: AppConfig.file)
+    configStamp = FileStamp.of(AppConfig.file)
     let (config, loadError) = await loadConfig()
     if config.language != language {
       language = config.language
       stringsError = Strings.load(language)
     }
-    stringsData = FileManager.default.contents(atPath: Strings.file(language))
+    stringsStamp = FileStamp.of(Strings.file(language))
     // メニューの文言は文言のファイルから作るので、読んでから作る。
     NSApplication.shared.mainMenu = makeMainMenu()
     let configError = [stringsError, loadError].compactMap { $0 }.joined(separator: "\n\n")
     Appearance.current = config.appearance
-    let host = GuiHost()
+    let host = CanvasHost()
     self.host = host
     let window = makeWindow(host)
     self.window = window
@@ -111,7 +141,7 @@ private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
     exit(0)
   }
 
-  private func makeWindow(_ host: GuiHost) -> NSWindow {
+  private func makeWindow(_ host: CanvasHost) -> NSWindow {
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -154,9 +184,10 @@ private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
   private func reloadConfigIfChanged() {
     guard let host, let main else { return }
     var languageChanged = false
-    let data = FileManager.default.contents(atPath: AppConfig.file)
-    if data != configData {
-      configData = data
+    let nextConfigStamp = FileStamp.of(AppConfig.file)
+    if nextConfigStamp != configStamp {
+      configStamp = nextConfigStamp
+      let data = FileManager.default.contents(atPath: AppConfig.file)
       do {
         // ファイルがなくなったときは、既定の設定にする。
         let config = try AppConfig.parse(data ?? Data())
@@ -172,9 +203,10 @@ private final class GuiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
         Task { await main.app.showError(tr("gui_app.config_reload_failed", ["error": errorMessage(error)])) }
       }
     }
-    let strings = FileManager.default.contents(atPath: Strings.file(language))
-    if languageChanged || strings != stringsData {
-      stringsData = strings
+    let stringsPath = Strings.file(language)
+    let nextStringsStamp = FileStamp.of(stringsPath)
+    if languageChanged || nextStringsStamp != stringsStamp {
+      stringsStamp = nextStringsStamp
       if let error = Strings.load(language) {
         Task { await main.app.showError(error) }
       }

@@ -108,6 +108,43 @@ class Modal: View {
       fg: checked ? Palette.lime : Palette.muted, bg: selected ? Palette.selected : Palette.surfaceHigh, bold: checked))
   }
 
+  /// フォーム小窓の左ラベル列と右値列の幅を計算する。
+  func formColumns(_ labels: [String], innerWidth: Int) -> (labelWidth: Int, valueWidth: Int) {
+    let labelWidth = min(innerWidth / 3, (labels.map(textWidth).max() ?? 0) + 2)
+    return (labelWidth, max(0, innerWidth - labelWidth))
+  }
+
+  /// フォーム小窓の1行の左ラベルを描く。
+  func drawFormLabel(_ screen: Screen, _ x: Int, _ y: Int, _ labelWidth: Int, _ text: String, selected: Bool) {
+    screen.text(x, y, truncate(text, labelWidth), background.copyWith(fg: selected ? Palette.text : Palette.muted, bold: selected))
+  }
+
+  /// フォーム小窓のラベル＋入力欄の1行を描く。
+  func drawFormField(
+    _ screen: Screen, _ x: Int, _ y: Int, _ columns: (labelWidth: Int, valueWidth: Int),
+    _ label: String, _ field: InputField, selected: Bool
+  ) {
+    drawFormLabel(screen, x, y, columns.labelWidth, label, selected: selected)
+    field.draw(screen, x + columns.labelWidth, y, columns.valueWidth, focused: selected)
+  }
+
+  /// フォーム小窓の横並び選択肢（「[arm64]  amd64 」など）を描く。
+  func drawFormChoices(
+    _ screen: Screen, _ x: Int, _ y: Int, _ maxWidth: Int,
+    _ options: [String], chosenIndex: Int, selected: Bool
+  ) {
+    var col = x
+    for (index, option) in options.enumerated() {
+      let chosen = index == chosenIndex
+      let text = chosen ? "[\(option)]" : " \(option) "
+      let width = min(textWidth(text), max(0, x + maxWidth - col))
+      guard width > 0 else { break }
+      screen.text(col, y, truncate(text, width), background.copyWith(
+        fg: chosen ? Palette.lime : Palette.muted, bg: chosen && selected ? Palette.selected : nil, bold: chosen))
+      col += width + 1
+    }
+  }
+
   func draw(_ screen: Screen) {
     if themeKey == .window {
       drawFrame(screen)
