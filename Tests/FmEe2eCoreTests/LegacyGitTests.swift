@@ -179,6 +179,11 @@ struct LegacyGitTests {
     interactiveView.handleKey(.char("t"))
     #expect(!testApp.hasModal)
 
+    let tagView = TagView(testApp, { _ in }, git, root, remainingTags, remote: "origin")
+    #expect(tagView.pushable && tagView.deletable)
+    let emptyTagView = TagView(testApp, { _ in }, git, root, [], remote: "origin")
+    #expect(!emptyTagView.pushable && !emptyTagView.deletable)
+
     try await git.deleteTags(root, ["light", "v0.9.0"])
 
     let rewrite = try await git.prepareAuthorRewrite(root, log[1].hash)
@@ -188,5 +193,19 @@ struct LegacyGitTests {
 
     try await git.switchBranch(root, status.1.branch!)
     #expect(try #require(try await git.statusAt(root)).1.branch == status.1.branch)
+
+    // リベース競合中の rebasing 検出と rebaseAbort による復帰を確認する。
+    let mainBranch = status.1.branch!
+    try await write("f.txt", "main-conflict\n")
+    try await git.add(root, ["f.txt"])
+    try await git.commit(root, "main-change")
+    try await git.switchBranch(root, "topic2")
+    #expect(!(try await git.rebasing(root)))
+    let rebaseRun = try await git.run(root, ["rebase", mainBranch])
+    #expect(rebaseRun.exitCode != 0)
+    #expect(try await git.rebasing(root))
+    try await git.rebaseAbort(root)
+    #expect(!(try await git.rebasing(root)))
+    #expect(try #require(try await git.statusAt(root)).1.branch == "topic2")
   }
 }

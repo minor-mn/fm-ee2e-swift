@@ -162,6 +162,7 @@ private final class GitActions {
     let onFile = selected.count == 1 && lines.count == 1 && lines[0].section != "untracked"
     let onNamedBranch = onBranch && selected[0].text != "(no branch)"
     let merging = onNamedBranch ? try await pane.git.merging(root) : false
+    let rebasing = onBranch && !merging ? try await pane.git.rebasing(root) : false
 
     var commands: [String] = []
     if !lines.isEmpty { commands.append(allStaged ? "git restore --staged" : "git add") }
@@ -169,10 +170,13 @@ private final class GitActions {
     if onFile { commands.append("git log") }
     if onBranch {
       commands.insert("git branch", at: 0)
-      commands += ["git log"] + (onNamedBranch ? ["git pull"] + (merging ? ["git merge --continue", "git merge --abort"] : []) : [])
+      commands.append("git log")
+      if onNamedBranch { commands.append("git pull") }
+      if merging { commands += ["git merge --continue", "git merge --abort"] }
+      if rebasing { commands += ["git rebase --continue", "git rebase --abort"] }
       commands += ["git push", "git push --force-with-lease", "git switch -c", "git tag", "git tag -a", "git push tag", "git push --delete tag"]
     }
-    if onNamedBranch { commands += (merging ? [] : ["git merge"]) + ["git branch -m"] }
+    if onNamedBranch { commands += (merging || rebasing ? [] : ["git merge", "git rebase"]) + ["git branch -m"] }
     if !lines.isEmpty && lines.allSatisfy({ $0.section == "staged" || $0.section == "not staged" }) { commands.append("git restore") }
     if !lines.isEmpty && lines.allSatisfy({ ($0.section == "staged" && $0.label != "deleted") || $0.section == "not staged" }) {
       commands.append("git rm --cached")
@@ -193,6 +197,7 @@ private final class GitActions {
       return
     }
 
+    let pushRemote = (pane.pushRemote.flatMap { $0.hasPrefix("<") ? nil : $0 }) ?? (pane.remote.flatMap { $0.hasPrefix("(") ? nil : $0 })
     switch command {
     case "git branch":
       let branches = try await runProgress("git branch") { try await pane.git.branches(root) }
@@ -204,7 +209,6 @@ private final class GitActions {
       try await fileLog(pane.git, root, root, lines[0].from ?? lines[0].path)
     case "git log":
       let branch = selected[0].text
-      let pushRemote = (pane.pushRemote.flatMap { $0.hasPrefix("<") ? nil : $0 }) ?? (pane.remote.flatMap { $0.hasPrefix("(") ? nil : $0 })
       let (commits, tags) = try await runProgress("git log") {
         async let c = pane.git.log(root)
         async let t = pane.git.tags(root)
@@ -216,18 +220,36 @@ private final class GitActions {
     case "git merge":
       let names = (try await runProgress("git branch") { try await pane.git.branches(root) }).filter { !$0.current }.map(\.name)
       guard !names.isEmpty else { app.showStatus(tr("git_commands.merge.no_branches")); return }
-      if let idx = await app.askChoice("git merge", names) { try await gitInTerminal(pane.git, root, ["merge", names[idx]]) }
+      if let idx = await app.askChoice("git merge", names) {
+        try await gitInTerminal(pane.git, root, ["merge", names[idx]])
+        await onFilesChanged()
+      }
     case "git merge --continue":
       try await gitInTerminal(pane.git, root, ["merge", "--continue"])
+      await onFilesChanged()
     case "git merge --abort":
       guard await app.confirm("git merge --abort", tr("git_commands.merge.abort_message"), yes: tr("git_commands.merge.abort_yes")) else { return }
       try await runProgress("git merge --abort") { try await pane.git.mergeAbort(root) }
+      await onFilesChanged()
+    case "git rebase":
+      let names = (try await runProgress("git branch") { try await pane.git.branches(root) }).filter { !$0.current }.map(\.name)
+      guard !names.isEmpty else { app.showStatus(tr("git_commands.rebase.no_branches")); return }
+      if let idx = await app.askChoice("git rebase", names) {
+        try await gitInTerminal(pane.git, root, ["rebase", names[idx]])
+        await onFilesChanged()
+      }
+    case "git rebase --continue":
+      try await gitInTerminal(pane.git, root, ["rebase", "--continue"])
+      await onFilesChanged()
+    case "git rebase --abort":
+      guard await app.confirm("git rebase --abort", tr("git_commands.rebase.abort_message"), yes: tr("git_commands.rebase.abort_yes")) else { return }
+      try await runProgress("git rebase --abort") { try await pane.git.rebaseAbort(root) }
       await onFilesChanged()
     case "git branch -m":
       try await renameBranch(pane, root, selected[0].text)
     case "git tag":
       let tags = try await runProgress("git tag") { try await pane.git.tags(root) }
-      await app.showModal { (close: @escaping (()) -> Void) in TagView(self.app, close, pane.git, root, tags) }
+      await app.showModal { (close: @escaping (()) -> Void) in TagView(self.app, close, pane.git, root, tags, remote: pushRemote) }
     case "git tag -a":
       try await createTag(pane, root)
     case "git pull":

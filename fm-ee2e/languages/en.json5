@@ -628,6 +628,15 @@
       ],
       abort_yes: "Abort",
     },
+    // git rebase
+    rebase: {
+      no_branches: "There are no other local branches to rebase onto.",
+      abort_message: [
+        "Abort the rebase and go back to the state before it.",
+        "Any conflict resolutions are discarded and cannot be recovered.",
+      ],
+      abort_yes: "Abort",
+    },
     force_push: {
       branch: "“{branch}” ",
       message: [

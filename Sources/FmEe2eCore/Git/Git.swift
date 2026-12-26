@@ -164,6 +164,20 @@ class Git {
   func isValidBranchName(_ root: String, _ name: String) async throws -> Bool { try await run(root, ["check-ref-format", "--branch", name]).exitCode == 0 }
   func merging(_ root: String) async throws -> Bool { try await run(root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).exitCode == 0 }
   func mergeAbort(_ root: String) async throws { try await change(root, ["merge", "--abort"]) }
+
+  func rebasing(_ root: String) async throws -> Bool {
+    if let remote = ssh {
+      let script = "cd -- \(shQuote(root)) && d=$(git rev-parse --git-dir 2>/dev/null) && { [ -d \"$d/rebase-merge\" ] || [ -d \"$d/rebase-apply\" ]; }"
+      return try await remote.exec(script).exitCode == 0
+    }
+    let result = try await run(root, ["rev-parse", "--git-dir"])
+    guard result.exitCode == 0 else { return false }
+    let raw = trim(Self.decode(result.stdoutData))
+    let dir = p.isAbsolute(raw) ? raw : p.join(root, raw)
+    return statPath(p.join(dir, "rebase-merge")).type == .directory || statPath(p.join(dir, "rebase-apply")).type == .directory
+  }
+
+  func rebaseAbort(_ root: String) async throws { try await change(root, ["rebase", "--abort"]) }
   func renameBranch(_ root: String, _ from: String, _ to: String) async throws { try await runChecked(root, ["branch", "-m", "--", from, to], label: ["branch"]) }
   func isValidTagName(_ root: String, _ name: String) async throws -> Bool { try await run(root, ["check-ref-format", "refs/tags/\(name)"]).exitCode == 0 }
   func createTag(_ root: String, _ name: String, at target: String? = nil) async throws {
