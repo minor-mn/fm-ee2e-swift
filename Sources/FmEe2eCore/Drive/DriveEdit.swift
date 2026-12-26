@@ -48,9 +48,9 @@ final class DriveEditSession {
     _ = try? await runProcess("chmod", ["700", root])
     let dir = try makeTempDir("edit-", in: root)
     do {
-      let cipherHash = try hashOf(source)
-      try await drive.format!.decrypt(from: source, to: p.join(dir, name), key: drive.key!)
-      let session = DriveEditSession(dir, source, name, cipherHash, try hashOf(p.join(dir, name)))
+      let plainPath = p.join(dir, name)
+      let hashes = try await drive.format!.decryptWithHashes(from: source, to: plainPath, key: drive.key!)
+      let session = DriveEditSession(dir, source, name, hashes.cipherHash, hashes.plainHash)
       let meta: [String: String] = [
         "source": source, "name": name, "cipherHash": session.cipherHash, "plainHash": session.plainHash,
       ]

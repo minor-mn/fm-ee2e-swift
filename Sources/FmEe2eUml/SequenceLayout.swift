@@ -456,25 +456,7 @@ private struct SequenceLayout {
     case .database:
       // 円柱。上の楕円の分だけ文字を下げる。
       let cap = unit * 0.9
-      let body = CGMutablePath()
-      body.move(to: CGPoint(x: rect.minX, y: rect.minY + cap / 2))
-      body.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - cap / 2))
-      body.addCurve(
-        to: CGPoint(x: rect.maxX, y: rect.maxY - cap / 2), control1: CGPoint(x: rect.minX, y: rect.maxY + cap * 0.17),
-        control2: CGPoint(x: rect.maxX, y: rect.maxY + cap * 0.17)
-      )
-      body.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + cap / 2))
-      body.addCurve(
-        to: CGPoint(x: rect.minX, y: rect.minY + cap / 2), control1: CGPoint(x: rect.maxX, y: rect.minY - cap * 0.17),
-        control2: CGPoint(x: rect.minX, y: rect.minY - cap * 0.17)
-      )
-      body.closeSubpath()
-      let rim = CGMutablePath()
-      rim.move(to: CGPoint(x: rect.minX, y: rect.minY + cap / 2))
-      rim.addCurve(
-        to: CGPoint(x: rect.maxX, y: rect.minY + cap / 2), control1: CGPoint(x: rect.minX, y: rect.minY + cap * 1.17),
-        control2: CGPoint(x: rect.maxX, y: rect.minY + cap * 1.17)
-      )
+      let (body, rim) = cylinderPaths(rect, cap: cap)
       return [.path(body, fill: .boxFill, stroke: .boxStroke), .path(rim, fill: nil, stroke: .boxStroke), centeredText(rect.minY + cap + boxPadding.height * 0.6)]
     case .queue:
       // 横向きの円柱。右の楕円の分だけ文字を左に寄せる。

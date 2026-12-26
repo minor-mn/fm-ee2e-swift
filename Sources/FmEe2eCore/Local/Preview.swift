@@ -114,3 +114,38 @@ private func shrink(_ image: NSImage, _ limit: Int) -> NSImage? {
   shrunk.addRepresentation(bitmap)
   return shrunk
 }
+
+/// タイル表示（Ctrl+T）のサムネイルキャッシュ＆並列生成キュー。
+final class TileImages {
+  init(_ app: App) { self.app = app }
+
+  let app: App
+  private static let maxLoads = 4
+  private static let maxCached = 300
+  private var images = OrderedMap<String, NSImage?>()
+  private var loading: Set<String> = []
+  private var queue: [(id: String, make: () async -> NSImage?)] = []
+
+  func image(_ id: String) -> NSImage?? { images[id] }
+
+  func request(_ wanted: [(id: String, make: () async -> NSImage?)]) {
+    queue = wanted.filter { !images.containsKey($0.id) && !loading.contains($0.id) }
+    pump()
+  }
+
+  private func pump() {
+    while loading.count < Self.maxLoads, !queue.isEmpty {
+      let (id, make) = queue.removeFirst()
+      loading.insert(id)
+      Task {
+        let image = await make()
+        loading.remove(id)
+        images.removeValue(forKey: id)
+        images[id] = .some(image)
+        if images.count > Self.maxCached, let first = images.keys.first { images.removeValue(forKey: first) }
+        app.requestRender()
+        pump()
+      }
+    }
+  }
+}

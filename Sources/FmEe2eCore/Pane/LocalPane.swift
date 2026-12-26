@@ -1,285 +1,171 @@
 import AppKit
 
-class LocalPane: PathPane {
-  override var memory: MemoryUsage? { memoryUsage() }
-
-  override var commands: [Operation: Command] {
-    if found != nil {
-      return foundCommands
-    }
-    return [
-      .enter: EnterCommand(),
-      .reload: ReloadCommand(),
-      .delete: LocalDelete(),
-      .chmod: LocalChmod(),
-      .touch: LocalTouch(),
-      .mkdir: LocalMkdir(),
-      .rename: LocalRename(),
-      .edit: PathEdit(),
-      .paste: LocalPaste(),
-      .compress: LocalCompress(),
-      .extract: LocalExtract(),
-      .goHome: LocalGoHome(),
-      .toggleHidden: ToggleHiddenCommand(),
-      .goToPath: LocalGoToPath(),
-      .shell: LocalShell(),
-      .format: LocalFormat(),
-      .find: LocalFind(),
-      .transfer: RightTransfer(),
-    ]
-  }
-
-  override var keyOperations: [String: Operation] { shiftKeyOperations }
-
-  // ---- 検索の結果（F・F9。一覧の出し方は [PathPane] の共通部分） ----
-
-  override func allowsKey(_ id: String) -> Bool { found == nil ? super.allowsKey(id) : Self.foundKeys.contains(id) }
-
-  override var canTile: Bool { found == nil && super.canTile }
-
-  override func refind(_ found: Found) async throws -> [FoundItem] {
-    let (paths, query) = (found.paths, found.query)
-    return await Task.detached { refindFiles(paths, query) }.value
-  }
-
-  override func foundData(_ item: FoundItem) -> Any { LocalFile(item.path, item.size ?? 0) }
-
-  override func makeClip(_ targets: [Mark], move: Bool) -> Clip? {
-    LocalClip(targets.map(pathOfMark), move: move)
-  }
-
-  override var canClip: Bool { !readOnly }
-
-  /// 圧縮ファイルの中は、実際のファイルではないので渡さない。
-  override var dragsFiles: Bool { !readOnly }
-
-  override func dragPaths(_ entry: Entry) -> [String]? {
-    if entry.isParent {
-      return nil
-    }
-    return isMarked(entry) ? marks.values.map(pathOfMark) : [pathOf(entry)]
-  }
-
-  override var context: PathContext { p }
-
-  override var dirPath: String { dir }
-
-  override func goToDir(_ path: String, focus: String? = nil) async {
-    await goTo(path, focus: focus)
-  }
-
-  /// 起動したときは、起動したフォルダー（シェルのカレント）を開く。
+final class LocalFileBrowser {
   var dir: String = p.absolute(FileManager.default.currentDirectoryPath)
-
-  /// 中を見ている圧縮ファイル（[dir] にある）。見ていなければ nil。
   var archive: String?
-
-  /// [archive] の中で開いているフォルダー（「/」区切り、最上位は空）。
   var archiveDir = ""
-
-  /// [archive] の一覧。開いたときに一度だけ読む。
-  private var archiveItems: [ArchiveItem]?
+  var archiveItems: [ArchiveItem]?
+  var ownership: [String: Ownership] = [:]
 
   var inArchive: Bool { archive != nil }
-
-  /// 次の読み込みで圧縮ファイルの一覧を読み直す。
   func forgetArchiveList() { archiveItems = nil }
 
-  override var canMark: Bool { !inArchive }
-
-  override var title: String { "Local" }
-
-  override var location: String {
-    if found != nil {
-      return foundLocation
-    }
-    return inArchive ? p.join(archive!, archiveDir) : dir
+  func closeArchive() {
+    archive = nil
+    archiveDir = ""
+    archiveItems = nil
   }
 
-  override var accent: Rgb { colors.accent ?? colors.purple }
-
-  override var themeKey: ThemeKey { .local }
-
-  /// 名前（.. を含む）ごとの所有者など。
-  private var ownership: [String: Ownership] = [:]
-
-  override func fetch() async throws -> [Entry] {
-    if found != nil {
-      let list = try await fetchFound()
-      // 名前が重なるので、所有者などはパスで引く（[ownershipOf]）。
-      let paths = list.filter { $0.data is LocalFile }.map(pathOf)
-      ownership = await Self.readOwnership(paths.map { ($0, $0) })
-      return list
-    }
-    if let archive {
-      ownership = [:]
-      let items: [ArchiveItem]
-      if let archiveItems {
-        items = archiveItems
-      } else {
-        items = try await listArchive(archive)
-        archiveItems = items
-      }
-      return archiveChildren(items, archiveDir).map { item in
-        Entry(name: item.name, isDir: item.isDir, size: item.isDir ? nil : item.size, modified: item.modified, data: item)
-      }.sorted { compareEntries($0, $1) < 0 }
-    }
-    let entries = try await list(dir)
-    var paths: [(String, String)] = []
-    if canGoUp {
-      paths.append(("..", p.dirname(dir)))
-    }
-    for e in entries {
-      paths.append((e.name, pathOf(e)))
-    }
-    ownership = await Self.readOwnership(paths)
-    return entries
-  }
-
-  override func ownershipOf(_ entry: Entry) -> Ownership? { ownership[found == nil ? entry.name : pathOf(entry)] }
-
-  /// stat でまとめて読む。読めなかった項目は結果に含めない。
-  private static func readOwnership(_ paths: [(name: String, path: String)]) async -> [String: Ownership] {
+  static func readOwnership(_ paths: [(name: String, path: String)]) async -> [String: Ownership] {
     var result: [String: Ownership] = [:]
-    // 引数が長くなりすぎないよう分けて呼ぶ。
     var start = 0
     while start < paths.count {
       let chunk = Array(paths[start..<min(start + 200, paths.count)])
       start += 200
-      guard let run = try? await runProcess("/usr/bin/stat", ["-f", "%Su\t%Sg\t%Sp", "--"] + chunk.map(\.path)) else {
-        continue
-      }
-      // 失敗した項目は stderr に出て行が欠けるので、行数が合うときだけ使う。
+      guard let run = try? await runProcess("/usr/bin/stat", ["-f", "%Su\t%Sg\t%Sp", "--"] + chunk.map(\.path)) else { continue }
       let lines = run.stdout.components(separatedBy: "\n").filter { !$0.isEmpty }
-      if lines.count != chunk.count {
-        continue
-      }
+      guard lines.count == chunk.count else { continue }
       for (i, item) in chunk.enumerated() {
         let parts = lines[i].components(separatedBy: "\t")
         if parts.count == 3 {
-          let link = parts[2].hasPrefix("l") ? symlinkTarget(item.path) : nil
-          result[item.name] = Ownership(parts[0], parts[1], parts[2], linkTarget: link)
+          result[item.name] = Ownership(parts[0], parts[1], parts[2], linkTarget: parts[2].hasPrefix("l") ? symlinkTarget(item.path) : nil)
         }
       }
     }
     return result
   }
+}
 
-  override func fetchUsage() async throws -> DiskUsage? {
+protocol LocalPane: PathPane {
+  var localFiles: LocalFileBrowser { get }
+  func goTo(_ target: String, focus: String?) async
+  func editFile(_ path: String, frame: ModalFrame) async
+  func open(_ entry: Entry, editFrame: ModalFrame) async
+}
+
+extension LocalPane {
+  var context: PathContext { p }
+  var dirPath: String { dir }
+
+  var dir: String {
+    get { localFiles.dir }
+    set { localFiles.dir = newValue }
+  }
+
+  var archive: String? {
+    get { localFiles.archive }
+    set { localFiles.archive = newValue }
+  }
+
+  var archiveDir: String {
+    get { localFiles.archiveDir }
+    set { localFiles.archiveDir = newValue }
+  }
+
+  var inArchive: Bool { localFiles.inArchive }
+  func forgetArchiveList() { localFiles.forgetArchiveList() }
+  func goTo(_ target: String) async { await goTo(target, focus: nil) }
+  func goTo(_ target: String, focus: String?) async { await performLocalGoTo(target, focus: focus) }
+  func goToDir(_ path: String, focus: String?) async { await goTo(path, focus: focus) }
+  func editFile(_ path: String) async { await performLocalEdit(path, frame: .panel) }
+  func editFile(_ path: String, frame: ModalFrame) async { await performLocalEdit(path, frame: frame) }
+  func open(_ entry: Entry, editFrame: ModalFrame) async { await performLocalOpen(entry, editFrame: editFrame) }
+  func refind(_ found: PathBrowserState.Found) async throws -> [FoundItem] { try await localRefind(found) }
+  func foundData(_ item: FoundItem) -> Any { LocalSource.file(item.path, item.size ?? 0) }
+
+  var localLocation: String {
+    found != nil ? foundLocation : (inArchive ? p.join(archive!, archiveDir) : dir)
+  }
+
+  var localFolderKey: String {
+    found != nil ? "find:" : inArchive ? "\(p.join(archive!, archiveDir))/" : dir
+  }
+
+  func localMakeClip(_ targets: [Mark], move: Bool) -> Clip? { LocalClip(targets.map(pathOfMark), move: move) }
+
+  func localDragPaths(_ entry: Entry) -> [String]? {
+    entry.isParent ? nil : (isMarked(entry) ? marks.values.map(pathOfMark) : [pathOf(entry)])
+  }
+
+  func localRefind(_ found: PathBrowserState.Found) async throws -> [FoundItem] {
+    let (paths, query) = (found.paths, found.query)
+    return await Task.detached { refindFiles(paths, query) }.value
+  }
+
+  func localFetch() async throws -> [Entry] {
+    if found != nil {
+      let list = try await fetchFound()
+      let paths = list.filter { ($0.data as? LocalSource)?.isDir == false }.map(pathOf)
+      localFiles.ownership = await LocalFileBrowser.readOwnership(paths.map { ($0, $0) })
+      return list
+    }
+    if let archive {
+      localFiles.ownership = [:]
+      let items: [ArchiveItem]
+      if let cached = localFiles.archiveItems {
+        items = cached
+      } else {
+        items = try await listArchive(archive)
+        localFiles.archiveItems = items
+      }
+      return sortEntries(archiveChildren(items, archiveDir).map {
+        Entry(name: $0.name, isDir: $0.isDir, size: $0.isDir ? nil : $0.size, modified: $0.modified, data: $0)
+      })
+    }
+    let listed = try listLocalEntries(dir)
+    var paths: [(String, String)] = canGoUp ? [("..", p.dirname(dir))] : []
+    paths += listed.map { ($0.name, pathOf($0)) }
+    localFiles.ownership = await LocalFileBrowser.readOwnership(paths)
+    return listed
+  }
+
+  private func listLocalEntries(_ target: String) throws -> [Entry] {
+    var result: [Entry] = []
+    for path in try listDirectory(target) {
+      let name = p.basename(path)
+      if !showHidden && name.hasPrefix(".") { continue }
+      let stat = statPath(path)
+      guard let source = localSourceOf(path, stat) else { continue }
+      result.append(Entry(
+        name: name, isDir: source.isDir, size: source.fileSize, modified: stat.modified,
+        executable: !source.isDir && stat.mode & 0x49 != 0, mode: stat.mode & 0xfff,
+        isLink: lstatPath(path).type == .link, data: source
+      ))
+    }
+    return sortEntries(result)
+  }
+
+  func localOwnership(of entry: Entry) -> Ownership? {
+    localFiles.ownership[found == nil ? entry.name : pathOf(entry)]
+  }
+
+  func localFetchUsage() async throws -> DiskUsage? {
     let run = try await runProcess("/bin/df", ["-Pk", dir])
     return run.exitCode == 0 ? parseDf(run.stdout) : nil
   }
 
-  private func list(_ target: String) async throws -> [Entry] {
-    var entries: [Entry] = []
-    for path in try listDirectory(target) {
-      let name = p.basename(path)
-      if !showHidden && name.hasPrefix(".") {
-        continue
-      }
-      let stat = statPath(path)
-      guard let source = localSourceOf(path, stat) else {
-        continue
-      }
-      let file = source as? LocalFile
-      entries.append(
-        Entry(
-          name: name,
-          isDir: source is LocalDir,
-          size: file?.size,
-          modified: stat.modified,
-          // 所有者・グループ・その他のいずれかに x があれば実行ファイル。
-          executable: file != nil && stat.mode & 0x49 != 0,
-          mode: stat.mode & 0xfff,
-          isLink: lstatPath(path).type == .link,
-          data: source
-        )
-      )
-    }
-    return entries.sorted { compareEntries($0, $1) < 0 }
-  }
-
-  override var canGoUp: Bool { found == nil && (inArchive || p.dirname(dir) != dir) }
-
-  /// 検索の結果では、どのフォルダーでもないキーにする（読み直しで、開いていたフォルダーのマークを外さないため）。
-  override var folderKey: String { found != nil ? "find:" : inArchive ? "\(p.join(archive!, archiveDir))/" : dir }
-
-  override func keyOf(_ entry: Entry) -> String { pathOf(entry) }
-
-  func goTo(_ target: String, focus: String? = nil) async {
-    closeArchive()
+  func performLocalGoTo(_ target: String, focus: String? = nil) async {
+    localFiles.closeArchive()
     let previous = dir
     dir = target
     resetCursor()
     await load(focus: focus)
     if let failure = error {
-      // 開けないフォルダーなら元に戻す。
       dir = previous
       await load()
       await app.showError(failure)
     }
   }
 
-  private func closeArchive() {
-    archive = nil
-    archiveDir = ""
-    archiveItems = nil
-  }
-
-  /// 圧縮ファイルの中に入る。読めなければ元のフォルダーに戻してエラーを出す。
-  private func openArchive(_ entry: Entry) async {
-    archive = pathOf(entry)
-    archiveDir = ""
-    resetCursor()
-    await load()
-    if let failure = error {
-      closeArchive()
-      await load(focus: entry.name)
-      await app.showError(failure)
-    }
-  }
-
-  /// [archiveDir] を移る。
-  private func goToArchiveDir(_ target: String, focus: String? = nil) async {
-    archiveDir = target
-    resetCursor()
-    await load(focus: focus)
-  }
-
-  /// 圧縮ファイルの中のファイルを一時フォルダーに取り出して開く（終了時に消す）。
-  private func openArchiveFile(_ item: ArchiveItem) async throws {
-    let temp = try await createOpenTemp()
-    let path: String
-    do {
-      path = try await app.withProgress(tr("local_pane.extracting", ["name": item.name])) { try await extractArchiveItem(archive!, item, temp) }
-    } catch {
-      try? FileManager.default.removeItem(atPath: temp)
-      throw error
-    }
-    if await shouldEditInTerminal(path) {
-      await editInTerminal(app, path, workingDirectory: dir)
-    } else {
-      try await openFile(path)
-    }
-  }
-
-  /// [entry] のプレビュー用の名前。変わったら作り直す。
   func previewId(_ entry: Entry) -> String {
     "\(p.join(location, entry.name))|\(entry.size.map(String.init) ?? "null")|\(entry.modified.map { "\($0.timeIntervalSince1970)" } ?? "null")"
   }
 
-  override func thumbnail(_ entry: Entry, _ kind: PreviewKind) async -> NSImage? {
-    (try? await preview(entry) { path in await makeThumbnail(path) }) ?? nil
-  }
-
-  /// [entry] のファイルから [make] でプレビューを作る。圧縮ファイルの中のものは取り出して作る。作れなければ nil。
   func preview<T>(_ entry: Entry, _ make: (_ path: String) async throws -> T?) async throws -> T? {
     let work = try FileManager.default.url(
       for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()), create: true
     ).path
-    defer {
-      try? FileManager.default.removeItem(atPath: work)
-    }
+    defer { try? FileManager.default.removeItem(atPath: work) }
     var path = pathOf(entry)
     if let archive {
       let extracted = p.join(work, "item")
@@ -289,34 +175,22 @@ class LocalPane: PathPane {
     return try await make(path)
   }
 
-  override func open(_ entry: Entry) async { await open(entry, editFrame: .panel) }
-
-  /// [entry] を開く。エディタで開くときは、[editFrame] の場所を覆う。
-  func open(_ entry: Entry, editFrame: ModalFrame) async {
+  func performLocalOpen(_ entry: Entry, editFrame: ModalFrame) async {
     do {
-      // 検索の結果のフォルダーは、結果を閉じてそこへ移る。ファイルは、エディタで編集できるものはエディタで、ほかはそのファイルのアプリで開く。
       if let folder = leaveFoundForFolder(entry) {
-        await goTo(folder)
+        await goTo(folder, focus: nil)
       } else if found != nil {
         let path = pathOf(entry)
-        if await shouldEditInTerminal(path) {
-          await editFile(path, frame: editFrame)
-        } else {
-          try await openFile(path)
-        }
+        if await shouldEditInTerminal(path) { await editFile(path, frame: editFrame) } else { try await openFile(path) }
       } else if inArchive {
         let item = entry.data as! ArchiveItem
-        if entry.isDir {
-          await goToArchiveDir(item.path)
-        } else {
-          try await openArchiveFile(item)
-        }
+        if entry.isDir { await goToArchiveDir(item.path) } else { try await openArchiveFile(item) }
       } else if entry.isDir {
-        await goTo(pathOf(entry))
+        await goTo(pathOf(entry), focus: nil)
       } else if isBrowsableArchive(entry.name) {
         await openArchive(entry)
       } else if entry.executable {
-        await exec(entry)
+        await runLocalShell(self, initial: "./\(escapeShellWord(entry.name, extra: "!".unicodeScalars)) ")
       } else if await shouldEditInTerminal(pathOf(entry)) {
         await editFile(pathOf(entry), frame: editFrame)
       } else {
@@ -327,28 +201,42 @@ class LocalPane: PathPane {
     }
   }
 
-  /// 引数を聞いて、このフォルダーで実行する。引数はシェルで解釈する。
-  private func exec(_ entry: Entry) async {
-    guard let args = await app.askExecArgs(entry.name, dir) else {
-      return
-    }
-    await runInTerminal(app, "\(entry.name) \(args)", "/bin/sh", ["-c", "\"$0\" \(args)", pathOf(entry)], workingDirectory: dir)
-    // 実行したプログラムがファイルを作ったり消したりした場合に備える。
+  private func openArchive(_ entry: Entry) async {
+    archive = pathOf(entry)
+    archiveDir = ""
+    resetCursor()
     await load()
+    if let failure = error {
+      localFiles.closeArchive()
+      await load(focus: entry.name)
+      await app.showError(failure)
+    }
   }
 
-  /// 枠の中でエディタ（$EDITOR、なければ vim）を開き、閉じたら読み直す。
-  override func editFile(_ path: String) async { await editFile(path, frame: .panel) }
+  func goToArchiveDir(_ target: String, focus: String? = nil) async {
+    archiveDir = target
+    resetCursor()
+    await load(focus: focus)
+  }
 
-  /// [path] をエディタで開く。[frame] は、エディタの枠で覆う場所。
-  func editFile(_ path: String, frame: ModalFrame) async {
+  private func openArchiveFile(_ item: ArchiveItem) async throws {
+    let temp = try await createOpenTemp()
+    let path: String
+    do {
+      path = try await app.withProgress(tr("local_pane.extracting", ["name": item.name])) { try await extractArchiveItem(archive!, item, temp) }
+    } catch {
+      try? FileManager.default.removeItem(atPath: temp)
+      throw error
+    }
+    if await shouldEditInTerminal(path) { await editInTerminal(app, path, workingDirectory: dir) } else { try await openFile(path) }
+  }
+
+  func performLocalEdit(_ path: String, frame: ModalFrame) async {
     await editInTerminal(app, path, workingDirectory: dir, frame: frame)
     await load()
   }
 
-  override var readOnly: Bool { inArchive }
-
-  override func checkWritable() async -> Bool {
+  func checkLocalWritable() async -> Bool {
     if inArchive {
       app.showStatus(tr("local_pane.read_only_archive"))
       return false
@@ -356,78 +244,103 @@ class LocalPane: PathPane {
     return true
   }
 
-  override func reload() async {
-    forgetArchiveList()
-    await load()
-  }
-
-  override func up() async {
+  func performLocalUp() async {
     if let archive {
       if !archiveDir.isEmpty {
         let parent = PathContext.posix.dirname(archiveDir)
         await goToArchiveDir(parent == "." ? "" : parent, focus: PathContext.posix.basename(archiveDir))
       } else {
-        // 最上位なら圧縮ファイルから出て、カーソルを圧縮ファイルに合わせる。
-        closeArchive()
+        localFiles.closeArchive()
         resetCursor()
         await load(focus: p.basename(archive))
       }
       return
     }
     let parent = p.dirname(dir)
-    if parent != dir {
-      await goTo(parent, focus: p.basename(dir))
-    }
+    if parent != dir { await goTo(parent, focus: p.basename(dir)) }
+  }
+
+  func bindLocalFileKeys(_ map: inout KeyMap, in workspace: Workspace) {
+    bindPathCommon(&map, in: workspace)
+    map.bind(.enter, command: EnterCommand())
+    map.bind(.char("l"), command: ReloadCommand(), label: "reLoad")
+    map.bind(.char("a"), .function(1), command: LocalChmod(), label: "Attr", highlight: "A")
+    map.bind(.char("d"), .function(4), .delete, command: LocalDelete(), label: "Delete", highlight: "D")
+    map.bind(.char("t"), .function(5), command: LocalTouch(), label: "Touch", highlight: "T")
+    map.bind(.char("k"), .function(6), command: LocalMkdir(), label: "Mkdir", highlight: "K")
+    map.bind(.char("r"), .function(7), command: LocalRename(), label: "Rename", highlight: "R")
+    map.bind(.char("e"), .function(8), command: PathEdit(), label: "Edit", highlight: "E")
+    map.bind(.char("f"), .function(9), command: ConditionalCommand(LocalFormat(), otherwise: LocalFind()), highlight: "F")
+    map.bind(.char("p"), command: LocalPaste())
+    map.bind(.char("z"), .function(1, shift: true), command: LocalCompress(), label: "Zip", highlight: "Z")
+    map.bind(.char("u"), .function(2, shift: true), command: LocalExtract(), label: "Unzip", highlight: "U")
+    map.bind(.char("~"), command: LocalGoHome())
+    map.bind(.ctrl("l"), .function(5, shift: true), command: LocalGoToPath(), label: "Location")
+    map.bindShell(LocalShell(), in: workspace)
   }
 }
 
-/// 枠の中でエディタ（$EDITOR、なければ vim）を開き、閉じたら戻る。
 func editInTerminal(_ app: App, _ path: String, workingDirectory: String, frame: ModalFrame = .panel) async {
   let editor = ProcessInfo.processInfo.environment["EDITOR"]
-  await runInTerminal(
+  _ = await runInTerminal(
     app, path, "/bin/sh",
     ["-c", "\(editor == nil || editor!.isEmpty ? "vim" : editor!) \"$0\"", path],
-    workingDirectory: workingDirectory,
-    frame: frame,
-    editor: true,
-    waitAfterExit: { _ in false }
+    workingDirectory: workingDirectory, frame: frame, editor: true, waitAfterExit: { _ in false }
   )
 }
 
-/// 右のタブのローカル。左のローカルと同じことができ、G・F12 で左のローカルとの間でコピーする。
-final class RightLocalPane: LocalPane {
-  /// 右のローカルのタブで G・F12 は、左のローカルへのコピー。
-  override var commands: [Operation: Command] {
-    var map = super.commands
-    map[.transfer] = LocalCopyToLeft()
-    return map
-  }
+/// 左ペインのローカルファイラー。
+final class LeftLocalPane: LeftPane, LocalPane {
+  let pathState = PathBrowserState()
+  let localFiles = LocalFileBrowser()
 
-  /// 右にローカルを出しているとき、左のタブで G・F12 を押すと、右のローカルへコピーする。
-  override var transferCommand: Command? { LocalCopyToRight() }
+  override var followerLocalDir: String? { dir }
+
+  override func buildKeyMap(_ map: inout KeyMap, in workspace: Workspace) {
+    if found != nil { buildFoundKeyMap(&map); return }
+    super.buildKeyMap(&map, in: workspace)
+    bindLocalFileKeys(&map, in: workspace)
+  }
 }
 
-/// 右の窓に出せるタブがないときの右の窓。[placeholder] の案内だけを出す。
-final class NoTabPane: Pane {
-  /// [placeholder] は出す文言の名前（[tr] の key）。文言のファイルを読み直したら、出す文も変わる。
+/// 右ペインのローカルファイラー。
+final class RightLocalPane: RightPane, LocalPane {
+  let pathState = PathBrowserState()
+  let localFiles = LocalFileBrowser()
+
+  override func commandFromLeft(_ left: LeftPane, in workspace: Workspace) -> Command? {
+    switch left {
+    case is LeftLocalPane: LocalCopyToRight()
+    case is LeftSshPane: LeftSshDownload()
+    case let container as LeftContainerPane: container.ssh == nil ? nil : ContainerTransfer(upload: false)
+    default: nil
+    }
+  }
+
+  override func commandOnRight(with left: LeftPane, in workspace: Workspace) -> Command? {
+    switch left {
+    case is LeftLocalPane: LocalCopyToLeft()
+    case is LeftSshPane: RightLocalUpload()
+    case let container as LeftContainerPane: container.ssh == nil ? ContainerMenuFromLocal() : ContainerTransfer(upload: true)
+    default: nil
+    }
+  }
+
+  override func buildKeyMap(_ map: inout KeyMap, in workspace: Workspace) {
+    if found != nil { buildFoundKeyMap(&map); return }
+    super.buildKeyMap(&map, in: workspace)
+    bindLocalFileKeys(&map, in: workspace)
+  }
+}
+
+/// 右の窓に出せるタブがないときの案内ペイン。
+final class NoTabPane: RightPane {
   init(_ app: App, _ placeholder: [String]) {
     placeholderKeys = placeholder
     super.init(app)
   }
 
   private let placeholderKeys: [String]
-
   override var placeholder: [String]? { placeholderKeys.map { tr($0) } }
-
-  override var title: String { "" }
-
-  override var location: String { "" }
-
-  override var accent: Rgb { colors.outline }
-
-  override func fetch() async throws -> [Entry] { [] }
-
-  override var canGoUp: Bool { false }
-
-  override var folderKey: String { "" }
+  override var canMark: Bool { false }
 }

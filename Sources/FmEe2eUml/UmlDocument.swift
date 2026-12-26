@@ -38,8 +38,7 @@ struct UmlLine {
   let text: String
 }
 
-/// PlantUML の書き方の [source] を読む。対応していない書き方の行は飛ばして [UmlDocument.unsupported] に入れる。
-public func parseUml(_ source: String) -> UmlDocument {
+private func preprocessUmlLines(_ source: String) -> (name: String?, title: String?, lines: [UmlLine]) {
   var name: String?
   var title: String?
   var lines: [UmlLine] = []
@@ -88,6 +87,12 @@ public func parseUml(_ source: String) -> UmlDocument {
     }
     lines.append(UmlLine(number: index + 1, text: text))
   }
+  return (name, title, lines)
+}
+
+/// PlantUML の書き方の [source] を読む。対応していない書き方の行は飛ばして [UmlDocument.unsupported] に入れる。
+public func parseUml(_ source: String) -> UmlDocument {
+  let (name, title, lines) = preprocessUmlLines(source)
   let kind = detectKind(lines)
   var document = UmlDocument(name: name, title: title, kind: kind)
   switch kind {
@@ -103,9 +108,9 @@ public func parseUml(_ source: String) -> UmlDocument {
   return document
 }
 
-/// [source] の図の種類。
+/// [source] の図の種類。全構文の AST 構築を省き、行の前処理とキーワード判定だけで高速に返す。
 public func umlKind(_ source: String) -> UmlKind {
-  parseUml(source).kind
+  detectKind(preprocessUmlLines(source).lines)
 }
 
 /// クラス図の要素（class・interface・package など）があればクラス図、なければシーケンス図。
@@ -152,4 +157,10 @@ func unquote(_ text: String) -> String {
     return String(text.dropFirst().dropLast())
   }
   return text
+}
+
+/// `"表示名" as 名前` と `名前 as "表示名"` の両方から `(id, label)` を決める。
+func resolveUmlAlias(_ first: String, _ alias: String?) -> (id: String, label: String) {
+  guard let alias else { return (unquote(first), unquote(first)) }
+  return first.hasPrefix("\"") ? (unquote(alias), unquote(first)) : (unquote(first), unquote(alias))
 }

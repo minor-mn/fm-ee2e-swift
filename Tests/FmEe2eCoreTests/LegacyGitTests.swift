@@ -36,18 +36,19 @@ struct LegacyGitTests {
     #expect(unquoteGitPath("a\\tb\\\"c\\\\") == "a\tb\"c\\")
   }
 
-  @Test("この Mac の git でも、古い git 用のコマンドで一通り動く")
+  @Test("この Mac の git で、現行 Git と古い git 用の LegacyGit の両方が一通り動く")
   func localGit() async throws {
     let found = try #require(try await Git.locate())
-    let git = LegacyGit(found.executable)
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("fm-legacy-" + UUID().uuidString).path
-    try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(atPath: root) }
-    _ = try await runProcess(found.executable, ["init", "-q", root])
-    try await exercise(git, root) { path, text in
-      try text.write(toFile: p.join(root, path), atomically: true, encoding: .utf8)
-    } makeDir: { path in
-      try FileManager.default.createDirectory(atPath: p.join(root, path), withIntermediateDirectories: true)
+    for git in [Git(found.executable), LegacyGit(found.executable)] {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent("fm-git-" + UUID().uuidString).path
+      try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(atPath: root) }
+      _ = try await runProcess(found.executable, ["init", "-q", root])
+      try await exercise(git, root) { path, text in
+        try text.write(toFile: p.join(root, path), atomically: true, encoding: .utf8)
+      } makeDir: { path in
+        try FileManager.default.createDirectory(atPath: p.join(root, path), withIntermediateDirectories: true)
+      }
     }
   }
 
@@ -146,11 +147,39 @@ struct LegacyGitTests {
     #expect(try await git.fileDiff(root, log[0].hash, fileLog[0].file).first?.added == 1)
 
     try await git.createTag(root, "v1")
+    try await git.createTag(root, "v0.9.0", at: log[1].hash)
     try await run(["tag", "light", log[1].hash])
     let tags = try await git.tags(root)
-    #expect(Set(tags.map { "\($0.name) \($0.commit.subject)" }) == ["v1 second", "light first"])
+    #expect(Set(tags.map { "\($0.name) \($0.commit.subject)" }) == ["v1 second", "v0.9.0 first", "light first"])
     #expect(tags.allSatisfy { $0.commit.date.count == 16 && $0.commit.shortHash.count == 7 })
-    try await git.deleteTags(root, ["light"])
+
+    // LogView でハッシュの右にタグ列が揃って描かれ、タグのない行も同じ幅だけ空けて日付列が揃う。
+    try await git.deleteTags(root, ["v1"])
+    let remainingTags = try await git.tags(root)
+    let view = LogView(App(CanvasHost()), { _ in }, git, root, "topic2", log, tags: remainingTags)
+    let screen = Screen(120, 10)
+    view.draw(screen)
+    let drawn = try #require(screen.layers.first?.screen)
+    let row0 = (0..<drawn.width).compactMap { drawn.cell($0, 1)?.text }.joined()
+    let row1 = (0..<drawn.width).compactMap { drawn.cell($0, 2)?.text }.joined()
+    #expect(!row0.contains("v0.9.0"))
+    #expect(row1.contains("\(log[1].shortHash)  ") && row1.contains("v0.9.0") && row1.contains("light"))
+    #expect(row0.range(of: log[0].date)?.lowerBound == row1.range(of: log[1].date)?.lowerBound)
+
+    // カーソルがタグなしコミット (row 0) にあるときは T のみ有効で D・P は無反応、タグ付きコミット (row 1) では D・P が有効で T は無反応になる。
+    let testApp = App(CanvasHost())
+    let interactiveView = LogView(testApp, { _ in }, git, root, "topic2", log, tags: remainingTags, remote: "origin")
+    interactiveView.cursor = 0
+    #expect(interactiveView.taggable && !interactiveView.deletable && !interactiveView.pushable)
+    interactiveView.handleKey(.char("d"))
+    interactiveView.handleKey(.char("p"))
+    #expect(!testApp.hasModal)
+    interactiveView.cursor = 1
+    #expect(!interactiveView.taggable && interactiveView.deletable && interactiveView.pushable)
+    interactiveView.handleKey(.char("t"))
+    #expect(!testApp.hasModal)
+
+    try await git.deleteTags(root, ["light", "v0.9.0"])
 
     let rewrite = try await git.prepareAuthorRewrite(root, log[1].hash)
     #expect(rewrite.after.map(\.hash) == [log[0].hash])

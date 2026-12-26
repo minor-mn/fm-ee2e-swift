@@ -3,20 +3,6 @@ import Testing
 
 @testable import FmEe2eCore
 
-/// 画面を出さずにキーだけを送る窓。
-private final class TestHost: FmEe2eCore.Host {
-  let keys = Broadcast<Key>()
-  let resizes = Broadcast<Void>()
-  var shiftHeld: Bool { false }
-  let shiftChanges = Broadcast<Void>()
-  var width: Int { 80 }
-  var height: Int { 24 }
-  var inputFilter: (([UInt8]) -> [UInt8])?
-  var focusedField: (() -> InputField?)?
-  var sizer: GridSizer? { nil }
-  func present(_ screen: Screen) {}
-}
-
 private final class EmptyView: View {
   func draw(_ screen: Screen) {}
   func handleKey(_ key: Key) {}
@@ -27,12 +13,12 @@ private final class EmptyView: View {
 struct ProgressEscapeTests {
   /// [action] を「お待ちください」で動かし、[after] ミリ秒後に Esc を送る。投げたエラーとかかった秒数を返す。
   private func pressEscape(after: Int, _ action: @escaping () async throws -> Void) async -> (Error?, Double) {
-    let host = TestHost()
+    let host = CanvasHost()
     let app = App(host)
     Task { await app.run(EmptyView()) }
     Task {
       try? await Task.sleep(for: .milliseconds(after))
-      host.keys.add(.named("escape"))
+      host.sendKey(.escape)
     }
     let start = Date()
     var thrown: Error?

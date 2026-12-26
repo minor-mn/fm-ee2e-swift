@@ -1,36 +1,8 @@
 final class ContainerEnter: Command {
   override var needsReady: Bool { false }
-  override func run(_ c: CommandContext) async {
-    if !c.pane.loading { await (c.pane as! ContainerPane).enter() }
-  }
+  override func run(_ c: CommandContext) async { if !c.pane.loading { await (c.pane as! ContainerPane).enter() } }
 }
 
-/// Container のローカルとの往来。既存の確認・同名処理・一時領域での置き換えを共有する。
-final class ContainerUpload: LocalScp {
-  let container: ContainerPane
-  let local: LocalPane
-  init(_ container: ContainerPane, _ local: LocalPane) { self.container = container; self.local = local }
-  override var label: String { "Container G" }
-  override func near(_ c: CommandContext) -> Pane { local }
-  override func remotePane(_ c: CommandContext) -> SshPane { container }
-  override func transfer(_ remote: Ssh, _ from: String, _ to: String) async throws -> ProcResult {
-    try await (remote as! ContainerConnection).copyTar(from, to, upload: true)
-  }
-}
-
-final class ContainerDownload: SshScp {
-  let container: ContainerPane
-  let local: LocalPane
-  init(_ container: ContainerPane, _ local: LocalPane) { self.container = container; self.local = local }
-  override var label: String { "Container G" }
-  override func near(_ c: CommandContext) -> Pane { local }
-  override func remotePane(_ c: CommandContext) -> SshPane { container }
-  override func transfer(_ remote: Ssh, _ from: String, _ to: String) async throws -> ProcResult {
-    try await (remote as! ContainerConnection).copyTar(from, to, upload: false)
-  }
-}
-
-/// 選択中の左右のタブから向きを決める。Container とホストのローカルの組だけで使える。
 final class ContainerTransfer: Command {
   init(upload: Bool) { self.upload = upload }
   let upload: Bool
@@ -38,30 +10,25 @@ final class ContainerTransfer: Command {
   override var needsReady: Bool { false }
   override func run(_ c: CommandContext) async {
     let other = c.workspace.active === c.workspace.left ? c.workspace.right : c.workspace.left
-    let container = (c.pane as? ContainerPane) ?? (other as? ContainerPane)
-    let local = (c.pane as? LocalPane) ?? (other as? LocalPane)
-    guard let container, let local else { c.app.showStatus(tr("container.transfer_local_only")); return }
-    guard container.ready, local.ready, container.ssh != nil, await container.checkWritable() else { return }
-    await runCommand(upload ? ContainerUpload(container, local) : ContainerDownload(container, local), c.workspace)
+    guard let containerPane = (c.pane as? ContainerPane) ?? (other as? ContainerPane),
+      let localPane = (c.pane as? LocalPane) ?? (other as? LocalPane)
+    else { c.app.showStatus(tr("container.transfer_local_only")); return }
+    guard containerPane.ready, localPane.ready, let conn = containerPane.ssh as? ContainerConnection, await containerPane.checkWritable() else { return }
+    let cmd = StagedTransferCommand(label: "Container G", title: tr(upload ? "transfer.upload" : "transfer.download")) { _ in
+      self.upload
+        ? (.local(localPane), .remote(containerPane, conn), localPane, { try await conn.copyTar($0, $1, upload: true) })
+        : (.remote(containerPane, conn), .local(localPane), localPane, { try await conn.copyTar($0, $1, upload: false) })
+    }
+    await runCommand(cmd, c.workspace)
   }
 }
 
 final class ContainerAction: Command {
   init(_ action: String) { self.action = action }
   let action: String
-  override var label: String {
-    switch action {
-    case "create": "Create"
-    case "start": "Up"
-    case "stop": "Stop"
-    case "delete": "Delete"
-    default: ""
-    }
-  }
+  override var label: String { ["create": "Create", "start": "Up", "stop": "Stop", "delete": "Delete"][action] ?? "" }
   override var needsReady: Bool { false }
-  override func available(_ pane: Pane) -> Bool {
-    (pane as? ContainerPane)?.canPerformContainerAction(action) ?? false
-  }
+  override func available(_ pane: Pane) -> Bool { (pane as? ContainerPane)?.canPerformContainerAction(action) ?? false }
   override func run(_ c: CommandContext) async { await (c.pane as! ContainerPane).containerAction(action, targets: c.targets) }
 }
 
@@ -71,7 +38,6 @@ final class ComposeFiles: Command {
   override func run(_ c: CommandContext) async { await (c.pane as! ContainerPane).chooseComposeFiles() }
 }
 
-/// カーソルのコンテナの作成設定を変える（A・F5）。
 final class ContainerSettingsCommand: Command {
   override var label: String { "Attr" }
   override var needsReady: Bool { false }
@@ -79,17 +45,14 @@ final class ContainerSettingsCommand: Command {
   override func run(_ c: CommandContext) async { await (c.pane as! ContainerPane).editSettings() }
 }
 
-/// 反対側の Container が一覧を出しているときに、ローカルの窓の G・F12 で開くメニュー（サービスの起動・停止だけ）。
 final class ContainerMenuFromLocal: Command {
   override var label: String { "Container" }
   override var needsReady: Bool { false }
   override func run(_ c: CommandContext) async {
-    guard let container = (c.workspace.left as? ContainerPane) ?? (c.workspace.right as? ContainerPane) else { return }
-    await container.showServiceMenu()
+    if let container = (c.workspace.left as? ContainerPane) ?? (c.workspace.right as? ContainerPane) { await container.showServiceMenu() }
   }
 }
 
-/// コンテナの一覧のメニュー（F12）。表示の切り替え・ログ・イメージの削除。
 final class ContainerLogs: Command {
   override var label: String { "Container" }
   override var needsReady: Bool { false }

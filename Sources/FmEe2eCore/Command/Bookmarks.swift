@@ -1,34 +1,22 @@
 import Foundation
 
-/// よく使うコマンドのブックマーク（B）。どのタブ・どの接続先でも同じ一覧を使う。
+/// よく使うコマンドのブックマーク（B）。
 struct CommandBookmark: Equatable {
-  /// 一覧に出す名前。空ならコマンドだけを出す。
   var name: String
   var command: String
 }
 
-/// ブックマークを ~/.config/fm-ee2e/bookmarks.json5 に読み書きする（このアプリが書くので、config.json5 とは分ける）。
-/// 読むたびにファイルから読み直す（ほかの窓で書き換えても合う）。
 enum CommandBookmarks {
   static var file: String { p.join(homeDir, ".config", "fm-ee2e", "bookmarks.json5") }
 
-  /// 書いた順。ファイルがなければ空。
   static func load() throws -> [CommandBookmark] {
-    guard let data = FileManager.default.contents(atPath: file), !String(decoding: data, as: UTF8.self).allSatisfy(\.isWhitespace) else {
-      return []
-    }
+    guard let data = FileManager.default.contents(atPath: file), !String(decoding: data, as: UTF8.self).allSatisfy(\.isWhitespace) else { return [] }
     guard let root = try JSONSerialization.jsonObject(with: data, options: [.json5Allowed]) as? [String: Any],
       let list = root["bookmarks"] as? [[String: Any]]
-    else {
-      throw AppError(tr("bookmarks.invalid_file", ["file": file]))
-    }
-    return list.compactMap { item in
-      guard let command = item["command"] as? String else { return nil }
-      return CommandBookmark(name: item["name"] as? String ?? "", command: command)
-    }
+    else { throw AppError(tr("bookmarks.invalid_file", ["file": file])) }
+    return list.compactMap { item in (item["command"] as? String).map { CommandBookmark(name: item["name"] as? String ?? "", command: $0) } }
   }
 
-  /// 中身にコマンドが入ることがあるので、自分だけが読めるようにする。
   static func save(_ bookmarks: [CommandBookmark]) throws {
     try FileManager.default.createDirectory(atPath: p.dirname(file), withIntermediateDirectories: true)
     let value: [String: Any] = ["bookmarks": bookmarks.map { ["name": $0.name, "command": $0.command] }]
@@ -36,7 +24,6 @@ enum CommandBookmarks {
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
   }
 
-  /// [command] を最後に足す。同じコマンドがもうあれば足さない。
   static func add(_ command: String) throws {
     var list = try load()
     if !list.contains(where: { $0.command == command }) {
@@ -46,17 +33,11 @@ enum CommandBookmarks {
   }
 }
 
-/// ブックマークの一覧（B）。↑↓ で選び、Enter でそのコマンドを Shell の入力欄に入れ、E で名前とコマンドを直し、D で消す。
 final class BookmarkListDialog: Modal {
-  enum Choice {
-    case run(Int)
-    case edit(Int)
-    case delete(Int)
-  }
+  enum Choice { case run(Int), edit(Int), delete(Int) }
 
   init(_ bookmarks: [CommandBookmark], index: Int, _ close: @escaping (Choice?) -> Void) {
-    self.bookmarks = bookmarks
-    self.close = close
+    self.bookmarks = bookmarks; self.close = close
     self.index = min(max(index, 0), bookmarks.count - 1)
     super.init(tr("bookmarks.title"))
   }
@@ -67,17 +48,14 @@ final class BookmarkListDialog: Modal {
   private var scroll = 0
 
   override func preferredWidth(_ screen: Screen) -> Int { min(screen.width - 4, 100) }
-
   override func bodyHeight(_ innerWidth: Int) -> Int { bookmarks.count }
 
-  /// 名前があれば名前を左に出し、コマンドをその右に薄く出す。名前がなければコマンドだけ。
   override func drawBody(_ screen: Screen, _ x: Int, _ y: Int, _ innerWidth: Int) {
     let rows = max(1, bodyRows)
     scroll = fitScroll(cursor: index, scroll: scroll, length: bookmarks.count, rows: rows)
-    let nameWidth = min(innerWidth / 3, (bookmarks.map { textWidth($0.name) }.max() ?? 0))
+    let nameWidth = min(innerWidth / 3, bookmarks.map { textWidth($0.name) }.max() ?? 0)
     for row in 0..<min(rows, bookmarks.count - scroll) {
-      let i = scroll + row
-      let bookmark = bookmarks[i]
+      let i = scroll + row, bookmark = bookmarks[i]
       let style = fillListRow(screen, x, y + row, innerWidth, selected: i == index)
       var col = x + 1
       if nameWidth > 0 {
@@ -95,33 +73,21 @@ final class BookmarkListDialog: Modal {
 
   override func handleKey(_ key: Key) {
     switch key.name {
-    case "escape":
-      close(nil)
-    case "enter":
-      close(.run(index))
-    case "up":
-      index = cycled(index, by: -1, in: bookmarks.count)
-    case "down":
-      index = cycled(index, by: 1, in: bookmarks.count)
-    case "pageUp":
-      index = max(0, index - max(1, bodyRows))
-    case "pageDown":
-      index = min(bookmarks.count - 1, index + max(1, bodyRows))
-    case "home":
-      index = 0
-    case "end":
-      index = bookmarks.count - 1
-    case "char" where key.isLetter("e"):
-      close(.edit(index))
-    case "char" where key.isLetter("d"):
-      close(.delete(index))
-    default:
-      break
+    case "escape": close(nil)
+    case "enter": close(.run(index))
+    case "up": index = cycled(index, by: -1, in: bookmarks.count)
+    case "down": index = cycled(index, by: 1, in: bookmarks.count)
+    case "pageUp": index = max(0, index - max(1, bodyRows))
+    case "pageDown": index = min(bookmarks.count - 1, index + max(1, bodyRows))
+    case "home": index = 0
+    case "end": index = bookmarks.count - 1
+    case "char" where key.isLetter("e"): close(.edit(index))
+    case "char" where key.isLetter("d"): close(.delete(index))
+    default: break
     }
   }
 }
 
-/// ブックマークの名前とコマンドを直す小窓。↑↓・Tab で行を移り、Enter で決め、Esc でやめる。
 final class BookmarkEditDialog: Modal {
   init(_ bookmark: CommandBookmark, _ close: @escaping (CommandBookmark?) -> Void) {
     self.close = close
@@ -130,30 +96,21 @@ final class BookmarkEditDialog: Modal {
   }
 
   let close: (CommandBookmark?) -> Void
-  /// 名前・コマンド。
   private let fields: [InputField]
   private var row = 0
   private var error: String?
 
   override var focusedField: InputField? { fields[row] }
-
   override func preferredWidth(_ screen: Screen) -> Int { min(screen.width - 4, 100) }
-
-  /// 2行と、エラーの行。
   override func bodyHeight(_ innerWidth: Int) -> Int { error == nil ? 2 : 4 }
 
   override func drawBody(_ screen: Screen, _ x: Int, _ y: Int, _ innerWidth: Int) {
     let labels = [tr("bookmarks.name"), tr("bookmarks.command")]
-    let labelWidth = min(innerWidth / 3, (labels.map(textWidth).max() ?? 0) + 2)
-    let valueWidth = max(0, innerWidth - labelWidth)
+    let columns = formColumns(labels, innerWidth: innerWidth)
     for (index, label) in labels.enumerated() {
-      let selected = index == row
-      screen.text(x, y + index, truncate(label, labelWidth), background.copyWith(fg: selected ? Palette.text : Palette.muted, bold: selected))
-      fields[index].draw(screen, x + labelWidth, y + index, valueWidth, focused: selected)
+      drawFormField(screen, x, y + index, columns, label, fields[index], selected: index == row)
     }
-    if let error {
-      screen.text(x, y + 3, truncate(error, innerWidth), background.copyWith(fg: Palette.error))
-    }
+    if let error { screen.text(x, y + 3, truncate(error, innerWidth), background.copyWith(fg: Palette.error)) }
   }
 
   override var hints: [(String, String)] {
@@ -162,84 +119,49 @@ final class BookmarkEditDialog: Modal {
 
   override func handleKey(_ key: Key) {
     switch key.name {
-    case "escape":
-      close(nil)
+    case "escape": close(nil)
     case "enter":
       let command = fields[1].value.trimmingCharacters(in: .whitespaces)
-      if command.isEmpty {
-        error = tr("bookmarks.command_required")
-        return
-      }
+      guard !command.isEmpty else { error = tr("bookmarks.command_required"); return }
       close(CommandBookmark(name: fields[0].value.trimmingCharacters(in: .whitespaces), command: command))
-    case "up", "down", "tab", "backTab":
-      row = 1 - row
-    default:
-      if fields[row].handleKey(key) {
-        error = nil
-      }
+    case "up", "down", "tab", "backTab": row = 1 - row
+    default: if fields[row].handleKey(key) { error = nil }
     }
   }
 }
 
-/// B。ブックマークの一覧を出し、選んだコマンドを、選んでいるタブの Shell（S）の入力欄に入れて開く。
 final class BookmarksCommand: Command {
-  init(_ shell: ShellCommand) {
-    self.shell = shell
-  }
-
-  /// 選んでいるタブの S のコマンド。
+  init(_ shell: ShellCommand) { self.shell = shell }
   let shell: ShellCommand
-
   override var label: String { "Bookmark" }
-
   override var needsReady: Bool { false }
 
   override func run(_ c: CommandContext) async {
     var index = 0
     while true {
       let bookmarks: [CommandBookmark]
-      do {
-        bookmarks = try CommandBookmarks.load()
-      } catch {
-        await c.app.showError(error)
-        return
-      }
-      if bookmarks.isEmpty {
-        c.app.showStatus(tr("bookmarks.empty"))
-        return
-      }
+      do { bookmarks = try CommandBookmarks.load() } catch { await c.app.showError(error); return }
+      if bookmarks.isEmpty { c.app.showStatus(tr("bookmarks.empty")); return }
       let start = index
-      guard let choice: BookmarkListDialog.Choice = await c.app.showModal({ close in BookmarkListDialog(bookmarks, index: start, close) }) else {
-        return
-      }
+      guard let choice: BookmarkListDialog.Choice = await c.app.showModal({ BookmarkListDialog(bookmarks, index: start, $0) }) else { return }
       do {
         switch choice {
-        case .run(let i):
+        case let .run(i):
           await shell.run(c, initial: bookmarks[i].command)
           return
-        case .edit(let i):
+        case let .edit(i):
           index = i
-          let current = bookmarks[i]
-          guard let edited: CommandBookmark = await c.app.showModal({ close in BookmarkEditDialog(current, close) }) else {
-            continue
-          }
-          var list = bookmarks
-          list[i] = edited
+          guard let edited: CommandBookmark = await c.app.showModal({ BookmarkEditDialog(bookmarks[i], $0) }) else { continue }
+          var list = bookmarks; list[i] = edited
           try CommandBookmarks.save(list)
-        case .delete(let i):
+        case let .delete(i):
           index = i
-          let bookmark = bookmarks[i]
-          guard await c.app.confirm(tr("bookmarks.delete_title"), tr("bookmarks.delete_confirm", ["name": bookmark.name.isEmpty ? bookmark.command : bookmark.name])) else {
-            continue
-          }
-          var list = bookmarks
-          list.remove(at: i)
+          let b = bookmarks[i]
+          guard await c.app.confirm(tr("bookmarks.delete_title"), tr("bookmarks.delete_confirm", ["name": b.name.isEmpty ? b.command : b.name])) else { continue }
+          var list = bookmarks; list.remove(at: i)
           try CommandBookmarks.save(list)
         }
-      } catch {
-        await c.app.showError(error)
-        return
-      }
+      } catch { await c.app.showError(error); return }
     }
   }
 }

@@ -1,242 +1,104 @@
 import AppKit
 
-/// SSH の接続先のファイル。右のタブにも左のタブにも出し、左右で別々に接続する。つなぐ前は ~/.ssh/config の Host を並べる。
-class SshPane: PathPane {
-  /// つないでいる接続先。つなぐ前は nil。
-  var ssh: Ssh?
-
-  /// この接続先からつなぐ（その接続先の ~/.ssh/config の Host を並べる）。この Mac からつなぐなら nil。
-  private var via: Ssh?
-
-  /// つなぐ元の接続を待っている（左が SSH で、まだつないでいない）。
-  private var waiting = false
-
-  /// 接続を切る前に呼ぶ。この接続を経由するほかの接続を先に切るため（経由する接続が切れると、その先は閉じられない）。
-  var beforeDisconnect: ((Ssh) async -> Void)?
-
-  /// つないで、ファイルの一覧を出している。
-  private var browsing: Bool { ssh != nil }
-
-  override var canTile: Bool { browsing && found == nil }
-
-  override func tileable(_ entry: Entry) -> Bool { super.tileable(entry) && entry.data is RemoteEntry }
-
-  /// 動画は、ファイルをまるごと読まないと1コマも出せないので作らない（プレビューと同じ）。
-  override func thumbnailNote(_ entry: Entry, _ kind: PreviewKind) -> String? {
-    kind == .video ? tr("tiles.video_unavailable") : nil
-  }
-
-  override func thumbnail(_ entry: Entry, _ kind: PreviewKind) async -> NSImage? {
-    guard kind == .image, let ssh else {
-      return nil
-    }
-    return (try? await ssh.run("cat \(shQuote(pathOf(entry)))")).flatMap(makeThumbnail)
-  }
-
-  /// S で打ったコマンド（接続先ごと、古い順）。↑↓ でたどる。アプリを閉じれば消え、どこにも書き込まない。
-  var commandHistory: [String: [String]] = [:]
-
-  /// つなぐ前（接続先の一覧）は、Enter・L・O だけ。
-  override var commands: [Operation: Command] {
-    if browsing && found != nil {
-      return foundCommands
-    }
-    return browsing
-      ? [
-        .enter: EnterCommand(),
-        .reload: ReloadCommand(),
-        .delete: SshDelete(),
-        .chmod: SshChmod(),
-        .touch: SshTouch(),
-        .mkdir: SshMkdir(),
-        .rename: SshRename(),
-        .edit: PathEdit(),
-        .paste: SshPaste(),
-        .compress: SshCompress(),
-        .extract: SshExtract(),
-        .goHome: SshGoHome(),
-        .toggleHidden: ToggleHiddenCommand(),
-        .goToPath: SshGoToPath(),
-        .signOut: SshDisconnect(),
-        .shell: SshShell(),
-        .find: RemoteFind(),
-        // 右の SSH のタブで G・F12 は、左へのコピー。左のローカルへのダウンロードか、左の SSH の接続先へ（そこからつないだとき）。
-        .transfer: via == nil ? SshScp() : RightSshScp(),
-      ]
-      : [.enter: EnterCommand(), .reload: ReloadCommand(), .signOut: SshDisconnect()]
-  }
-
-  override var keyOperations: [String: Operation] { shiftKeyOperations }
-
-  /// 右に SSH を出しているとき、左のタブで G・F12 を押すと、左のローカルからアップロードするか、
-  /// 左の SSH の接続先から送る（そこからつないだとき）。
-  override var transferCommand: Command? { via == nil ? LocalScp() : LeftSshScp() }
-
-  private static let keysBeforeConnect: Set<String> = [
-    "up", "down", "pageUp", "pageDown", "home", "end", "tab", "backTab", "left", "right", "char:h", "char:?", "char:q",
-  ]
-
-  /// つなぐ前は、カーソル移動・ヘルプ・終了だけ。
-  override func allowsKey(_ id: String) -> Bool {
-    if found != nil {
-      return Self.foundKeys.contains(id)
-    }
-    return browsing || Self.keysBeforeConnect.contains(id)
-  }
-
-  override var canClip: Bool { ssh != nil && !readOnly }
-
-  override func makeClip(_ targets: [Mark], move: Bool) -> Clip? {
-    guard let current = ssh else { return nil }
-    return SshClip(current, targets.map(pathOfMark), move: move)
-  }
-
-  override var context: PathContext { .posix }
-
-  override var dirPath: String { dir }
-
-  override func goToDir(_ path: String, focus: String? = nil) async {
-    do {
-      try await goTo(path, focus: focus)
-    } catch {
-      await app.showError(error)
-    }
-  }
-
-  /// 開いているフォルダー（リモートの絶対パス）。
+/// SSH 接続中と Container 接続中が共有するリモートファイル閲覧コンポーネント。
+final class RemoteFileBrowser {
+  var remote: (any RemoteShell)?
   var dir = "/"
-
-  /// 中を見ている圧縮ファイル（[dir] にある。読むだけ）。見ていなければ nil。
-  private var archive: RemoteArchive?
-
-  /// [archive] の中で開いているフォルダー（「/」区切り、最上位は空）。
-  private var archiveDir = ""
+  var archive: RemoteArchive?
+  var archiveDir = ""
+  var names: Set<String> = []
+  var commandHistory: [String: [String]] = [:]
 
   var inArchive: Bool { archive != nil }
 
-  private func closeArchive() {
+  func closeArchive() {
     archive = nil
     archiveDir = ""
   }
 
-  /// 開いているフォルダーの項目の名前（隠しファイルを含む）。同名の確認に使う。
-  var names: Set<String> = []
+  func reset() {
+    remote = nil
+    names.removeAll()
+    closeArchive()
+    dir = "/"
+  }
+}
 
-  /// ControlMaster のソケットを置くフォルダー（0700）。ソケットのパスの長さには上限があるので /tmp に作る。
-  private var socketDir: String?
-  private var message: [String]?
+protocol RemotePane: PathPane {
+  var remoteFiles: RemoteFileBrowser { get }
+  func disconnect(reload: Bool) async
+}
 
-  override var title: String {
-    switch (ssh, via) {
-    case (nil, nil): "SSH"
-    case (nil, let via?): "SSH \(via.host) →"
-    case (let current?, nil): "SSH \(current.host)"
-    case (let current?, let via?): "SSH \(via.host) → \(current.host)"
-    }
+extension RemotePane {
+  var context: PathContext { .posix }
+  var dirPath: String { dir }
+
+  var ssh: (any RemoteShell)? {
+    get { remoteFiles.remote }
+    set { remoteFiles.remote = newValue }
   }
 
-  override var location: String {
-    if ssh != nil && found != nil {
-      return foundLocation
-    }
-    if let current = ssh {
-      if let archive {
-        return "\(current.host):\(PathContext.posix.join(archive.path, archiveDir))"
-      }
-      return "\(current.host):\(dir)"
-    }
-    if configMissing || waiting {
-      return ""
-    }
-    if let via {
-      return "\(via.host):~/.ssh/config"
-    }
-    return "~/.ssh/config"
+  var dir: String {
+    get { remoteFiles.dir }
+    set { remoteFiles.dir = newValue }
   }
 
-  /// ~/.ssh/config がない（SSH を使えない）。
-  private var configMissing: Bool { ssh == nil && !(message?.isEmpty ?? true) }
+  var inArchive: Bool { remoteFiles.inArchive }
 
-  override var accent: Rgb { colors.accent ?? colors.cyan }
-
-  override var selection: Rgb { colors.selection ?? colors.cyanDark }
-
-  override var themeKey: ThemeKey { .ssh }
-
-  override var placeholder: [String]? { message }
-
-  override func fetch() async throws -> [Entry] {
-    let current = ssh
-    if current == nil && waiting {
-      message = [tr("ssh_pane.placeholder.choose_host")]
-      return []
-    }
-    if current == nil, let via {
-      let hosts = try await readRemoteSshHosts(via)
-      message = hosts == nil ? [tr("ssh_pane.placeholder.no_remote_config", ["host": via.host])] : (hosts!.isEmpty ? [] : nil)
-      return (hosts ?? []).map { Entry(name: $0, isDir: false, data: SshHost($0)) }
-    }
-    guard let current else {
-      let config = p.join(homeDir, ".ssh", "config")
-      let hosts = try await readSshHosts(config)
-      // ~/.ssh/config がなければ使えないことを出し、あっても Host がなければ何も出さない。
-      message = !FileManager.default.fileExists(atPath: config) ? [tr("ssh_pane.placeholder.no_config")] : (hosts.isEmpty ? [] : nil)
-      return hosts.map { Entry(name: $0, isDir: false, data: SshHost($0)) }
-    }
-    if !((try? await current.alive()) ?? false) {
-      forgetConnection()
-      Task { await app.showError(tr("ssh_pane.disconnected", ["host": current.host])) }
-      return try await fetch()
-    }
-    message = nil
-    if found != nil {
-      return try await fetchFound()
-    }
-    if let archive {
-      return archiveChildren(archive.items, archiveDir).map { item in
-        Entry(name: item.name, isDir: item.isDir, size: item.isDir ? nil : item.size, modified: item.modified, data: item)
-      }.sorted { compareEntries($0, $1) < 0 }
-    }
-    let list = try await current.list(dir)
-    names = Set(list.map(\.name))
-    return list.filter { showHidden || !$0.name.hasPrefix(".") }.map { e in
-      Entry(
-        name: e.name,
-        isDir: e.isDir,
-        size: e.size,
-        modified: e.modified,
-        executable: !e.isDir && (e.mode ?? 0) & 0x49 != 0,
-        mode: e.mode,
-        isLink: e.isLink,
-        data: e
-      )
-    }.sorted { a, b in
-      if a.isDir != b.isDir { return a.isDir }
-      return compareCodeUnits(a.name, b.name) < 0
-    }
+  var names: Set<String> {
+    get { remoteFiles.names }
+    set { remoteFiles.names = newValue }
   }
 
-  override var canGoUp: Bool { ssh != nil && found == nil && (inArchive || dir != "/") }
-
-  override var folderKey: String {
-    if ssh == nil {
-      return ""
-    }
-    // 検索の結果では、どのフォルダーでもないキーにする（読み直しで、開いていたフォルダーのマークを外さないため）。
-    if found != nil {
-      return "find:"
-    }
-    if let archive {
-      return "\(PathContext.posix.join(archive.path, archiveDir))/"
-    }
-    return dir
+  var commandHistory: [String: [String]] {
+    get { remoteFiles.commandHistory }
+    set { remoteFiles.commandHistory = newValue }
   }
 
-  override var canMark: Bool { !inArchive }
+  func disconnect() async { await disconnect(reload: true) }
+  func goToDir(_ path: String, focus: String?) async { await performRemoteGoToDir(path, focus: focus) }
+  func editFile(_ path: String) async { await editRemoteFile(path) }
 
-  override var readOnly: Bool { inArchive }
+  func refind(_ found: PathBrowserState.Found) async throws -> [FoundItem] {
+    guard let current = remoteFiles.remote else { return [] }
+    return try await findRemoteFiles(current, found.query)
+  }
 
-  override func checkWritable() async -> Bool {
+  func foundData(_ item: FoundItem) -> Any {
+    RemoteEntry(name: PathContext.posix.basename(item.path), isDir: item.isDir, size: item.size, modified: item.modified, mode: item.mode.map { $0 & 0xfff })
+  }
+
+  func forgetRemoteConnection() {
+    clearFound()
+    remoteFiles.reset()
+    marks.clear()
+    usage = nil
+  }
+
+  var remoteLocation: String {
+    if found != nil { return foundLocation }
+    guard let current = remoteFiles.remote else { return "" }
+    if let archive = remoteFiles.archive {
+      return "\(current.host):\(PathContext.posix.join(archive.path, remoteFiles.archiveDir))"
+    }
+    return "\(current.host):\(remoteFiles.dir)"
+  }
+
+  var remoteFolderKey: String {
+    guard remoteFiles.remote != nil else { return "" }
+    if found != nil { return "find:" }
+    if let archive = remoteFiles.archive { return "\(PathContext.posix.join(archive.path, remoteFiles.archiveDir))/" }
+    return remoteFiles.dir
+  }
+
+  var remoteCanGoUp: Bool { remoteFiles.remote != nil && found == nil && (inArchive || dir != "/") }
+
+  func remoteThumbnail(_ entry: Entry, _ kind: PreviewKind) async -> NSImage? {
+    guard kind == .image, let current = remoteFiles.remote else { return nil }
+    return (try? await current.run("cat -- \(shQuote(pathOf(entry)))")).flatMap(makeThumbnail)
+  }
+
+  func checkRemoteWritable() async -> Bool {
     if inArchive {
       app.showStatus(tr("ssh_pane.read_only_archive"))
       return false
@@ -244,98 +106,99 @@ class SshPane: PathPane {
     return true
   }
 
-  /// 圧縮ファイルの中なら、一覧を読み直す。
-  override func reload() async {
-    if let archive {
-      do {
-        self.archive = try await RemoteArchive.open(archive.ssh, archive.path)
-      } catch {
-        await app.showError(error)
-      }
+  func reloadRemoteArchiveIfNeeded() async {
+    if let archive = remoteFiles.archive {
+      do { remoteFiles.archive = try await RemoteArchive.open(archive.ssh, archive.path) }
+      catch { await app.showError(error) }
     }
-    await load()
   }
 
-  override func markable(_ entry: Entry) -> Bool { entry.data is RemoteEntry }
-
-  /// 接続先のファイルは、フルパスで見分ける（検索の結果でつけたマークも、そのフォルダーを開けば同じ項目になる）。
-  override func keyOf(_ entry: Entry) -> String { entry.data is RemoteEntry ? pathOf(entry) : super.keyOf(entry) }
-
-  /// 検索の結果は、同じ条件で探し直す（接続先で1回の実行で済むので、見つけたファイルだけを読み直すより簡単）。
-  override func refind(_ found: Found) async throws -> [FoundItem] {
-    guard let ssh else { return [] }
-    return try await findRemoteFiles(ssh, found.query)
-  }
-
-  override func foundData(_ item: FoundItem) -> Any {
-    RemoteEntry(name: PathContext.posix.basename(item.path), isDir: item.isDir, size: item.size, modified: item.modified, mode: item.mode.map { $0 & 0xfff })
-  }
-
-  override func fetchUsage() async throws -> DiskUsage? { try await ssh?.usage(dir) }
-  override var memory: MemoryUsage? { usage?.memory }
-
-  override func ownershipOf(_ entry: Entry) -> Ownership? {
-    guard let e = entry.data as? RemoteEntry, let owner = e.owner, let group = e.group, let permissions = e.permissions else {
-      return nil
+  func fetchRemoteEntries(_ current: any RemoteShell) async throws -> [Entry] {
+    if found != nil { return try await fetchFound() }
+    if let archive = remoteFiles.archive {
+      return sortEntries(archiveChildren(archive.items, remoteFiles.archiveDir).map {
+        Entry(name: $0.name, isDir: $0.isDir, size: $0.isDir ? nil : $0.size, modified: $0.modified, data: $0)
+      })
     }
-    // 相対のリンク先は、開いているフォルダーから見た絶対パスにする。
-    let link = e.linkTarget.map { $0.hasPrefix("/") ? $0 : PathContext.posix.normalize(PathContext.posix.join(dir, $0)) }
+    let list = try await current.list(remoteFiles.dir)
+    remoteFiles.names = Set(list.map(\.name))
+    return sortEntries(list.filter { showHidden || !$0.name.hasPrefix(".") }.map { e in
+      Entry(
+        name: e.name, isDir: e.isDir, size: e.size, modified: e.modified,
+        executable: !e.isDir && (e.mode ?? 0) & 0x49 != 0, mode: e.mode, isLink: e.isLink, data: e
+      )
+    })
+  }
+
+  func remoteOwnership(of entry: Entry) -> Ownership? {
+    guard let e = entry.data as? RemoteEntry, let owner = e.owner, let group = e.group, let permissions = e.permissions else { return nil }
+    let link = e.linkTarget.map { $0.hasPrefix("/") ? $0 : PathContext.posix.normalize(PathContext.posix.join(remoteFiles.dir, $0)) }
     return Ownership(owner, group, permissions, linkTarget: link)
   }
 
-  func goTo(_ target: String, focus: String? = nil) async throws {
-    guard let current = ssh else { return }
-    dir = try await current.directory(PathContext.posix.normalize(target))
-    closeArchive()
+  func makeRemoteClip(_ targets: [Mark], move: Bool) -> Clip? {
+    remoteFiles.remote.map { SshClip($0, targets.map(pathOfMark), move: move) }
+  }
+
+  func goToRemote(_ target: String, focus: String? = nil) async throws {
+    guard let current = remoteFiles.remote else { return }
+    remoteFiles.dir = try await current.directory(PathContext.posix.normalize(target))
+    remoteFiles.closeArchive()
     resetCursor()
     await load(focus: focus)
   }
 
-  override func open(_ entry: Entry) async {
+  func performRemoteGoToDir(_ path: String, focus: String? = nil) async {
+    do { try await goToRemote(path, focus: focus) }
+    catch { await app.showError(error) }
+  }
+
+  func editRemoteFile(_ path: String) async {
+    guard let current = remoteFiles.remote else { return }
     do {
-      // 検索の結果のフォルダーは、結果を閉じてそこへ移る。
-      // ファイルは、画像・動画はダウンロードして開き、ほかは接続先のエディタで開く（圧縮ファイルの中には入らない）。
-      if let folder = leaveFoundForFolder(entry) {
-        try await goTo(folder)
-        return
-      }
+      _ = await runInTerminal(
+        app, "\(current.host):\(path)", current.executionPath,
+        try current.interactiveArgs(remoteFiles.dir, file: path), waitAfterExit: { _ in false }
+      )
+    } catch { await app.showError(error) }
+    await load()
+  }
+
+  func openRemoteEntry(_ entry: Entry) async {
+    do {
+      if let folder = leaveFoundForFolder(entry) { try await goToRemote(folder); return }
       if found != nil {
-        if previewKindOf(entry.name) != nil {
-          try await openDownloaded(entry)
-        } else {
-          await editFile(pathOf(entry))
-        }
+        if previewKindOf(entry.name) != nil { try await openRemoteDownloaded(entry) } else { await editFile(pathOf(entry)) }
         return
       }
       switch entry.data {
-      case let host as SshHost:
-        try await connect(host.host)
       case let item as ArchiveItem where item.isDir:
-        archiveDir = item.path
+        remoteFiles.archiveDir = item.path
         resetCursor()
         await load()
       case let item as ArchiveItem:
-        try await viewArchiveFile(item)
+        try await viewRemoteArchiveFile(item)
       case let remote as RemoteEntry where remote.isDir:
-        try await goTo(pathOf(entry))
+        try await goToRemote(pathOf(entry))
       case is RemoteEntry where isBrowsableArchive(entry.name):
-        try await openArchive(entry)
+        let path = pathOf(entry)
+        remoteFiles.archive = try await app.withProgress(tr("ssh_pane.opening_archive", ["name": entry.name])) {
+          try await RemoteArchive.open(remoteFiles.remote!, path)
+        }
+        remoteFiles.archiveDir = ""
+        resetCursor()
+        await load()
       case is RemoteEntry where previewKindOf(entry.name) != nil:
-        try await openDownloaded(entry)
+        try await openRemoteDownloaded(entry)
       case is RemoteEntry:
-        // 画像・動画のほかは、接続先のエディタで開く。
         await editFile(pathOf(entry))
-      default:
-        break
+      default: break
       }
-    } catch {
-      await app.showError(error)
-    }
+    } catch { await app.showError(error) }
   }
 
-  /// 画像・動画を、手元の一時フォルダー（終了時に消す）にダウンロードして、既定のアプリで開く。Esc で途中でやめられる。
-  private func openDownloaded(_ entry: Entry) async throws {
-    let current = ssh!
+  private func openRemoteDownloaded(_ entry: Entry) async throws {
+    guard let current = remoteFiles.remote else { return }
     let temp = try await createOpenTemp()
     let local = p.join(temp, entry.name)
     var stop: (() -> Void)?
@@ -354,206 +217,292 @@ class SshPane: PathPane {
     try await openFile(local)
   }
 
-  /// 圧縮ファイルの中に入る（読むだけ）。一覧は接続先の tar・bsdtar・unzip で読む。
-  private func openArchive(_ entry: Entry) async throws {
-    let current = ssh!
-    let path = pathOf(entry)
-    let archive = try await app.withProgress(tr("ssh_pane.opening_archive", ["name": entry.name])) { try await RemoteArchive.open(current, path) }
-    self.archive = archive
-    archiveDir = ""
-    resetCursor()
-    await load()
-  }
-
-  /// 圧縮ファイルの中のファイルを、接続先の一時フォルダーに取り出して接続先のエディタで開く。閉じたら一時フォルダーを消す
-  /// （読むだけなので、書き換えても圧縮ファイルには戻さない）。
-  private func viewArchiveFile(_ item: ArchiveItem) async throws {
-    let archive = archive!
+  private func viewRemoteArchiveFile(_ item: ArchiveItem) async throws {
+    guard let archive = remoteFiles.archive else { return }
     let current = archive.ssh
     let temp = String(decoding: try await current.run("mktemp -d /tmp/fm-ee2e-view.XXXXXX"), as: UTF8.self)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    defer {
-      Task {
-        // 接続が切れていれば消せない。
-        try? await current.remove([temp])
-      }
-    }
+    defer { Task { try? await current.remove([temp]) } }
     let path = try await app.withProgress(tr("ssh_pane.extracting", ["name": item.name])) { try await archive.extract(item, temp) }
-    await runInTerminal(
-      app,
-      "\(current.host):\(PathContext.posix.join(archive.path, item.path))",
-      current.executionPath,
-      try current.interactiveArgs(temp, file: path),
-      waitAfterExit: { _ in false }
+    _ = await runInTerminal(
+      app, "\(current.host):\(PathContext.posix.join(archive.path, item.path))",
+      current.executionPath, try current.interactiveArgs(temp, file: path), waitAfterExit: { _ in false }
     )
   }
 
-  override func up() async {
-    if let archive {
-      if !archiveDir.isEmpty {
-        // 出てきたフォルダーにカーソルを合わせる。
-        let previous = archiveDir
+  func remoteUp() async {
+    if let archive = remoteFiles.archive {
+      if !remoteFiles.archiveDir.isEmpty {
+        let previous = remoteFiles.archiveDir
         let parent = PathContext.posix.dirname(previous)
-        archiveDir = parent == "." ? "" : parent
+        remoteFiles.archiveDir = parent == "." ? "" : parent
         resetCursor()
         await load(focus: PathContext.posix.basename(previous))
       } else {
-        // 最上位なら圧縮ファイルから出て、カーソルを圧縮ファイルに合わせる。
-        closeArchive()
+        remoteFiles.closeArchive()
         resetCursor()
         await load(focus: PathContext.posix.basename(archive.path))
       }
       return
     }
     if canGoUp {
-      await goToDir(PathContext.posix.dirname(dir), focus: PathContext.posix.basename(dir))
+      await goToDir(PathContext.posix.dirname(remoteFiles.dir), focus: PathContext.posix.basename(remoteFiles.dir))
     }
   }
 
-  /// [host] につなぎ、ホームを開く。鍵や ssh-agent だけでつながれば、画面はそのまま。
-  /// パスワードや、初めてのホストの鍵の確認が要るときだけ、画面を ssh に渡して聞かせる。
-  /// そのときは、うまくいけばすぐ戻り、失敗したときだけ Enter を待つ。
+  func bindRemoteFileKeys(_ map: inout KeyMap, in workspace: Workspace) {
+    bindPathCommon(&map, in: workspace)
+    map.bind(.enter, command: EnterCommand())
+    map.bind(.char("l"), command: ReloadCommand(), label: "reLoad")
+    map.bind(.char("a"), .function(1), command: SshChmod(), label: "Attr", highlight: "A")
+    map.bind(.char("d"), .function(4), .delete, command: SshDelete(), label: "Delete", highlight: "D")
+    map.bind(.char("t"), .function(5), command: SshTouch(), label: "Touch", highlight: "T")
+    map.bind(.char("k"), .function(6), command: SshMkdir(), label: "Mkdir", highlight: "K")
+    map.bind(.char("r"), .function(7), command: SshRename(), label: "Rename", highlight: "R")
+    map.bind(.char("e"), .function(8), command: PathEdit(), label: "Edit", highlight: "E")
+    map.bind(.char("f"), .function(9), command: RemoteFind(), label: "Find", highlight: "F")
+    map.bind(.char("p"), command: SshPaste())
+    map.bind(.char("z"), .function(1, shift: true), command: SshCompress(), label: "Zip", highlight: "Z")
+    map.bind(.char("u"), .function(2, shift: true), command: SshExtract(), label: "Unzip", highlight: "U")
+    map.bind(.char("~"), command: SshGoHome())
+    map.bind(.ctrl("l"), .function(5, shift: true), command: SshGoToPath(), label: "Location")
+    map.bind(.char("o"), command: SshDisconnect(), label: "clOse", available: { ($0 as? RemotePane)?.ssh != nil })
+    map.bindShell(SshShell(), in: workspace)
+  }
+}
+
+// MARK: - SSH ペイン（LeftSshPane / RightSshPane）
+
+struct SshHost {
+  init(_ host: String) { self.host = host }
+  let host: String
+}
+
+final class SshBrowser {
+  var via: Ssh?
+  var waiting = false
+  var socketDir: String?
+  var message: [String]?
+  var beforeDisconnect: ((any RemoteShell) async -> Void)?
+}
+
+protocol SshPane: RemotePane {
+  var sshState: SshBrowser { get }
+}
+
+extension SshPane {
+  var sshConnection: Ssh? { ssh as? Ssh }
+  var via: Ssh? { sshState.via }
+
+  var beforeDisconnect: ((any RemoteShell) async -> Void)? {
+    get { sshState.beforeDisconnect }
+    set { sshState.beforeDisconnect = newValue }
+  }
+
+  var sshTitle: String {
+    switch (ssh, sshState.via) {
+    case (nil, nil): "SSH"
+    case (nil, let via?): "SSH \(via.host) →"
+    case (let current?, nil): "SSH \(current.host)"
+    case (let current?, let via?): "SSH \(via.host) → \(current.host)"
+    }
+  }
+
+  var sshLocation: String {
+    if ssh != nil { return remoteLocation }
+    if !(sshState.message?.isEmpty ?? true) || sshState.waiting { return "" }
+    return sshState.via.map { "\($0.host):~/.ssh/config" } ?? "~/.ssh/config"
+  }
+
+  func performSshFetch() async throws -> [Entry] {
+    let current = ssh
+    if current == nil && sshState.waiting {
+      sshState.message = [tr("ssh_pane.placeholder.choose_host")]
+      return []
+    }
+    if current == nil, let via = sshState.via {
+      let hosts = try await readRemoteSshHosts(via)
+      sshState.message = hosts == nil ? [tr("ssh_pane.placeholder.no_remote_config", ["host": via.host])] : (hosts!.isEmpty ? [] : nil)
+      return (hosts ?? []).map { Entry(name: $0, isDir: false, data: SshHost($0)) }
+    }
+    guard let current else {
+      let config = p.join(homeDir, ".ssh", "config")
+      let hosts = try await readSshHosts(config)
+      sshState.message = !FileManager.default.fileExists(atPath: config) ? [tr("ssh_pane.placeholder.no_config")] : (hosts.isEmpty ? [] : nil)
+      return hosts.map { Entry(name: $0, isDir: false, data: SshHost($0)) }
+    }
+    if !((try? await current.alive()) ?? false) {
+      forgetRemoteConnection()
+      Task { await app.showError(tr("ssh_pane.disconnected", ["host": current.host])) }
+      return try await performSshFetch()
+    }
+    sshState.message = nil
+    return try await fetchRemoteEntries(current)
+  }
+
+  func performSshOpen(_ entry: Entry) async {
+    if let host = entry.data as? SshHost {
+      do { try await connect(host.host) } catch { await app.showError(error) }
+      return
+    }
+    await openRemoteEntry(entry)
+  }
+
   func connect(_ host: String) async throws {
     await disconnect(reload: false)
-    let via = via
-    // ソケットは ssh を実行するコンピューターに置く。[via] の接続先では、つなぐたびに作って、切るときに消す。
+    let via = sshState.via
     let controlPath: String
     if let via {
-      let dir = String(decoding: try await via.run("mktemp -d /tmp/fm-ee2e-ssh.XXXXXX"), as: UTF8.self)
+      let remoteTemp = String(decoding: try await via.run("mktemp -d /tmp/fm-ee2e-ssh.XXXXXX"), as: UTF8.self)
         .trimmingCharacters(in: .whitespacesAndNewlines)
-      controlPath = PathContext.posix.join(dir, "master")
+      controlPath = PathContext.posix.join(remoteTemp, "master")
     } else {
-      if socketDir == nil {
+      if sshState.socketDir == nil {
         var template = Array("/tmp/fm-ee2e-ssh.XXXXXX".utf8CString)
         guard mkdtemp(&template) != nil else {
           throw AppError(tr("ssh_pane.cannot_make_temp", ["reason": String(cString: strerror(errno))]))
         }
-        socketDir = String(cString: template)
+        sshState.socketDir = String(cString: template)
       }
-      controlPath = p.join(socketDir!, "master")
+      controlPath = p.join(sshState.socketDir!, "master")
     }
     let next = Ssh(host, controlPath, via: via)
     let quiet: Bool
     do {
       quiet = try await app.withProgress(tr("ssh_pane.connecting")) { try await next.connectWithoutPrompt() }
     } catch is CancellationError {
-      // Esc で中止した。認証を聞く端末には進まない。
-      await close(next)
+      await closeSshConnection(next)
       await load(focus: host)
       throw CancellationError()
     } catch {
       quiet = false
     }
-    let code = quiet ? 0 : try await connectInTerminal(next)
-    if code != 0 {
-      await close(next)
+    let code: Int
+    if quiet {
+      code = 0
+    } else {
+      let (executable, args) = try next.connectCommand()
+      code = await runInTerminal(app, "$ ssh \(next.host)", executable, args, waitAfterExit: { $0 != 0 })
+    }
+    guard code == 0 else {
+      await closeSshConnection(next)
       await load(focus: host)
       return
     }
     ssh = next
     do {
-      try await goTo(try await app.withProgress(tr("ssh_pane.connecting")) { try await next.home() })
+      try await goToRemote(try await app.withProgress(tr("ssh_pane.connecting")) { try await next.home() })
     } catch {
-      await disconnect()
+      await disconnect(reload: true)
       throw error
     }
   }
 
-  /// 接続先のファイルを、接続先のエディタ（$EDITOR、なければ vim）で枠の中で開き、閉じたら一覧を読み直す。
-  override func editFile(_ path: String) async {
-    guard let current = ssh else {
-      return
+  private func closeSshConnection(_ connection: any RemoteShell) async {
+    try? await connection.close()
+    if let sshConn = connection as? Ssh, let via = sshConn.via {
+      _ = try? await via.run("rm -rf -- \(shQuote(PathContext.posix.dirname(sshConn.controlPath)))")
     }
-    do {
-      await runInTerminal(
-        app,
-        "\(current.host):\(path)",
-        current.executionPath,
-        try current.interactiveArgs(dir, file: path),
-        waitAfterExit: { _ in false }
-      )
-    } catch {
-      await app.showError(error)
-    }
-    await load()
   }
 
-  /// 接続先の一覧の行は、名前だけを出す。
-  override func drawRow(_ screen: Screen, _ entry: Entry, _ x: Int, _ y: Int, _ width: Int, _ style: Style, marked: Bool) {
+  func disconnect(reload: Bool) async {
+    let current = ssh
+    if let current { await sshState.beforeDisconnect?(current) }
+    forgetRemoteConnection()
+    if let current { await closeSshConnection(current) }
+    resetCursor()
+    if reload { await load(focus: current?.host) }
+  }
+
+  func follow(_ via: Ssh?, waiting: Bool) async {
+    guard via !== sshState.via || waiting != sshState.waiting else { return }
+    sshState.via = via
+    sshState.waiting = waiting
+    await disconnect(reload: true)
+  }
+
+  func dispose() async {
+    await disconnect(reload: false)
+    if let socketDir = sshState.socketDir { try? FileManager.default.removeItem(atPath: socketDir) }
+  }
+
+  func drawSshRow(_ screen: Screen, _ entry: Entry, _ x: Int, _ y: Int, _ width: Int, _ style: Style, marked: Bool) {
     if entry.data is SshHost {
       screen.text(x + 1, y, entry.name, style.copyWith(fg: accent), maxWidth: width - 2)
     } else {
-      super.drawRow(screen, entry, x, y, width, style, marked: marked)
+      drawFoundOrStandardRow(screen, entry, x, y, width, style, marked: marked)
     }
   }
 
-  /// 接続を閉じて、接続先の一覧に戻る。
-  func disconnect(reload: Bool = true) async {
-    let current = ssh
-    if let current {
-      await beforeDisconnect?(current)
-    }
-    forgetConnection()
-    if let current {
-      await close(current)
-    }
-    resetCursor()
-    if reload {
-      await load(focus: current?.host)
-    }
-  }
-
-  /// [connection] のマスターの接続を閉じる。[Ssh.via] の接続先に作ったソケットのフォルダーも消す
-  /// （つなぐ元の接続が切れていれば消せないが、マスターは1時間使わなければ閉じる）。
-  private func connectInTerminal(_ connection: Ssh) async throws -> Int {
-    let (executable, args) = try connection.connectCommand()
-    return await runInTerminal(app, "$ ssh \(connection.host)", executable, args, waitAfterExit: { $0 != 0 })
-  }
-
-  private func close(_ connection: Ssh) async {
-    try? await connection.close()
-    if let via = connection.via {
-      // つなぐ元の接続が切れていれば消せない。
-      _ = try? await via.run("rm -rf \(shQuote(PathContext.posix.dirname(connection.controlPath)))")
-    }
-  }
-
-  /// つなぐ元を [via] にする（左の SSH の接続。nil ならこの Mac）。[waiting] なら、つなぐ元を待っていることを出す。
-  /// 変わったら、今の接続を切って、つなぎ先の一覧を読み直す。
-  func follow(_ via: Ssh?, waiting: Bool) async {
-    if via === self.via && waiting == self.waiting {
-      return
-    }
-    self.via = via
-    self.waiting = waiting
-    await disconnect()
-  }
-
-  /// 接続先の一覧に戻すため、接続とその接続先の状態を忘れる（接続は閉じない）。
-  private func forgetConnection() {
-    clearFound()
-    ssh = nil
-    marks.clear()
-    names.removeAll()
-    closeArchive()
-    usage = nil
-    dir = "/"
-  }
-
-  /// 終了時に、接続とソケットのフォルダーを片付ける。
-  func dispose() async {
-    await disconnect(reload: false)
-    if let socketDir {
-      try? FileManager.default.removeItem(atPath: socketDir)
-    }
+  fileprivate func bindDisconnectedHostKeys(_ map: inout KeyMap, in workspace: Workspace) {
+    map.clear()
+    bindCursorMovement(&map)
+    bindSideNavigation(&map, in: workspace)
+    map.bind(.char("h"), .char("?"), command: BlockCommand("Help") { c in await c.workspace.showHelp() }, label: "Help")
+    map.bind(.enter, command: EnterCommand())
+    map.bind(.char("l"), command: ReloadCommand(), label: "reLoad")
   }
 }
 
-/// 接続先の一覧の1行。
-struct SshHost {
-  init(_ host: String) {
-    self.host = host
+final class LeftSshPane: LeftPane, SshPane {
+  let pathState = PathBrowserState()
+  let remoteFiles = RemoteFileBrowser()
+  let sshState = SshBrowser()
+
+  override var followerSshJumpHost: Ssh? { sshConnection }
+  override var followerRemoteDir: (remote: any RemoteShell, dir: String)? { ssh.map { ($0, dir) } }
+  override var followerWaitingNoticeKey: String? { ssh == nil ? "main_view.choose_left_ssh" : nil }
+
+  override func buildKeyMap(_ map: inout KeyMap, in workspace: Workspace) {
+    if ssh != nil && found != nil { buildFoundKeyMap(&map); return }
+    guard ssh != nil else { bindDisconnectedHostKeys(&map, in: workspace); return }
+    super.buildKeyMap(&map, in: workspace)
+    bindRemoteFileKeys(&map, in: workspace)
+  }
+}
+
+final class RightSshPane: RightPane, SshPane {
+  let pathState = PathBrowserState()
+  let remoteFiles = RemoteFileBrowser()
+  let sshState = SshBrowser()
+
+  override func onLeftChanged(_ left: LeftPane) async {
+    if left is LeftTransfersPane { return }
+    if left is LeftSshPane {
+      let jump = left.followerSshJumpHost
+      await follow(jump, waiting: jump == nil)
+    } else {
+      await follow(nil, waiting: false)
+    }
   }
 
-  let host: String
+  override func onLeftDisconnecting(_ shell: any RemoteShell) async {
+    if let jump = shell as? Ssh, sshConnection?.via === jump {
+      await follow(nil, waiting: true)
+    }
+  }
+
+  override func commandFromLeft(_ left: LeftPane, in workspace: Workspace) -> Command? {
+    switch left {
+    case is LeftLocalPane: LocalScp()
+    case is LeftSshPane: via == nil ? nil : LeftSshScp()
+    default: nil
+    }
+  }
+
+  override func commandOnRight(with left: LeftPane, in workspace: Workspace) -> Command? {
+    guard ssh != nil else { return nil }
+    return switch left {
+    case is LeftLocalPane: SshScp()
+    case is LeftSshPane: via == nil ? nil : RightSshScp()
+    default: nil
+    }
+  }
+
+  override func buildKeyMap(_ map: inout KeyMap, in workspace: Workspace) {
+    if ssh != nil && found != nil { buildFoundKeyMap(&map); return }
+    guard ssh != nil else { bindDisconnectedHostKeys(&map, in: workspace); return }
+    super.buildKeyMap(&map, in: workspace)
+    bindRemoteFileKeys(&map, in: workspace)
+  }
 }

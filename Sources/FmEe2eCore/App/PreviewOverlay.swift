@@ -80,8 +80,8 @@ final class PreviewOverlay {
     guard let kind = previewKindOf(entry.name) else {
       return nil
     }
-    if let ssh = pane as? SshPane {
-      return kind == .image && ssh.ssh != nil && entry.data is RemoteEntry ? (entry, kind) : nil
+    if let remote = pane as? RemotePane {
+      return kind == .image && remote.ssh != nil && entry.data is RemoteEntry ? (entry, kind) : nil
     }
     if let drive = pane as? DrivePane {
       if drive.tooLargeToPreview(entry, kind) {
@@ -179,8 +179,8 @@ final class PreviewOverlay {
       image = (try? await local.preview(entry) { path in await makePreview(path, kind) }) ?? nil
     } else if let drive = pane as? DrivePane {
       image = (try? await drive.preview(entry) { path in await makePreview(path, kind) }) ?? nil
-    } else if let ssh = pane as? SshPane, let connection = ssh.ssh {
-      image = (try? await connection.run("cat \(shQuote(ssh.pathOf(entry)))")).flatMap(makePreview)
+    } else if let remote = pane as? RemotePane, let connection = remote.ssh {
+      image = (try? await connection.run("cat -- \(shQuote(remote.pathOf(entry)))")).flatMap(makePreview)
     }
     // 古いものから捨て、最近の分だけ覚えておく。
     previews.removeValue(forKey: id)

@@ -1,5 +1,9 @@
 import AppKit
 
+nonisolated var homeDir: String { ProcessInfo.processInfo.environment["HOME"]! }
+nonisolated func expandHome(_ path: String, _ home: String) -> String { path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : path }
+nonisolated func keyFileLocation() -> String { p.join(homeDir, ".config", "fm-ee2e", ".fm-ee2e.key") }
+
 /// 設定ファイル（~/.config/fm-ee2e/config.json5）。
 ///
 /// ```json5

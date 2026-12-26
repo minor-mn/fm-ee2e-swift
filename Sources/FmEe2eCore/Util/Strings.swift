@@ -5,8 +5,18 @@ enum Strings {
   /// 言葉 [language] の文言のファイル。
   static func file(_ language: String) -> String { p.join(homeDir, ".config", "fm-ee2e", "languages", "\(language).json5") }
 
+  private nonisolated static let lock = NSLock()
+  private nonisolated(unsafe) static var storage: [String: String] = [:]
+
   /// 読んだ文言。読む前や読めなかったときは空（[tr] は名前をそのまま返す）。
-  nonisolated(unsafe) static var table: [String: String] = [:]
+  nonisolated static var table: [String: String] {
+    get { lock.withLock { storage } }
+    set { lock.withLock { storage = newValue } }
+  }
+
+  nonisolated static func lookup(_ key: String) -> String? {
+    lock.withLock { storage[key] }
+  }
 
   /// 文言のファイルの中身 [data] を読む。形式が違えば [ConfigFormatError]。
   /// 文字列の配列は、改行でつないだ1つの文言にする（ヘルプのような長い文言）。
@@ -74,7 +84,7 @@ enum Strings {
 /// 文言 [key]（languages/ja.json5 の、入れ子の名前を「.」でつないだもの）。文言の中の {name} は [args] の name の値にする。
 /// 文言がなければ [key] をそのまま返す。
 nonisolated func tr(_ key: String, _ args: [String: Any] = [:]) -> String {
-  guard var text = Strings.table[key] else {
+  guard var text = Strings.lookup(key) else {
     return key
   }
   for (name, value) in args {

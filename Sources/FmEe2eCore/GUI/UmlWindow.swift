@@ -767,7 +767,8 @@ final class UmlView: NSView {
     for (i, target) in chooser.targets.enumerated() {
       let y = rect.minY + 8 + CGFloat(i + 1) * rowHeight
       if i == chooser.cursor {
-        (colors.selection ?? colors.selected).nsColor().setFill()
+        let selection = colors.selection ?? colors.selected
+        selection.nsColor(colors.cursorAlpha(selection)).setFill()
         CGRect(x: rect.minX + 6, y: y, width: rect.width - 12, height: rowHeight).fill()
       }
       text("\(target.name)   \(target.path)", CGPoint(x: rect.minX + 14, y: y + 3), colors.text, width: rect.width - 28)
@@ -817,7 +818,7 @@ final class UmlView: NSView {
       case .file(let file):
         if index == cursor {
           let selection = colors.selection ?? colors.selected
-          (focus == .list ? selection.nsColor() : selection.nsColor(0.35)).setFill()
+          selection.nsColor(colors.cursorAlpha(selection, focused: focus == .list)).setFill()
           CGRect(x: 4, y: y, width: area.width - 9, height: rowHeight).fill()
         }
         let name = (file.path as NSString).lastPathComponent

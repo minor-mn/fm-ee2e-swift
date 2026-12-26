@@ -191,14 +191,7 @@ func parseClass(_ lines: [UmlLine]) -> (ClassDiagram, [UnsupportedLine]) {
     if let (keyword, kind) = nodeKeywords.first(where: { keywordRest(declaration, $0.0) != nil }),
       let g = groups(declarationPattern, keywordRest(declaration, keyword)!)
     {
-      // "表示名" as 名前 と、名前 as "表示名" の両方を読む。
-      let first = g[0]!
-      let (id, label): (String, String) =
-        if let alias = g[1] {
-          first.hasPrefix("\"") ? (unquote(alias), unquote(first)) : (unquote(first), unquote(alias))
-        } else {
-          (unquote(first), unquote(first))
-        }
+      let (id, label) = resolveUmlAlias(g[0]!, g[1])
       let i: Int
       if let found = index[id] {
         i = found

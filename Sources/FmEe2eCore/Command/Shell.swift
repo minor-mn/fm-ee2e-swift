@@ -1,124 +1,141 @@
+import Darwin
 import Foundation
 
+/// シェル（S）。コマンドを1行の入力欄で聞き、開いているフォルダーで組み込み端末で実行する。
+final class ShellCommand: Command {
+  struct Config {
+    var available: (CommandContext) -> Bool = { _ in true }
+    let target: (CommandContext) -> PathPane
+    let place: (CommandContext) -> String
+    let history: (CommandContext) async throws -> [String]
+    let remember: (CommandContext, String) async throws -> Void
+    let completion: (CommandContext) -> CompletionSource
+    let commandLine: (CommandContext, String) throws -> (String, [String], String?)
+  }
 
-/// シェル（S）。コマンドを1行の入力欄で聞き（↑↓ でヒストリー）、開いているフォルダーで、枠の中の端末で実行する。
-/// 終わったら出力を残して Enter を待ち（失敗したときは右下に終了コード）、一覧を読み直す。
-/// 小窓と流れはここに書き、実行する場所・ヒストリー・補完・実行のしかたはタブごとの継承クラスに書く。
-class ShellCommand: Command {
+  init(_ config: Config) { self.config = config }
+  private let config: Config
   override var needsReady: Bool { false }
 
-  /// 使えるか。
-  func available(_ c: CommandContext) -> Bool { true }
-
-  /// 実行するタブ（終わったら読み直す）。
-  func target(_ c: CommandContext) -> PathPane { fatalError("target") }
-
-  /// 入力欄と枠の見出しに出す、実行する場所。
-  func place(_ c: CommandContext) -> String { fatalError("place") }
-
-  /// ↑↓ でたどるヒストリー（古い順）。
-  func history(_ c: CommandContext) async throws -> [String] { fatalError("history") }
-
-  /// 打ったコマンドをヒストリーに加える。
-  func remember(_ c: CommandContext, _ command: String) async throws { fatalError("remember") }
-
-  /// Tab の補完で候補を探す場所。
-  func completion(_ c: CommandContext) -> CompletionSource { fatalError("completion") }
-
-  /// [command] を実行するプログラムと引数、作業フォルダー。
-  func commandLine(_ c: CommandContext, _ command: String) throws -> (String, [String], String?) { fatalError("commandLine") }
-
+  func available(_ c: CommandContext) -> Bool { config.available(c) }
   override func run(_ c: CommandContext) async { await run(c, initial: "") }
 
-  /// 入力欄に [initial] を入れて開く（ブックマーク（B）から開くときはそのコマンド）。
-  /// Enter で実行し、Shift+Enter ならそのコマンドをブックマークに足してから実行する。
   func run(_ c: CommandContext, initial: String) async {
-    if !available(c) {
-      return
-    }
+    guard available(c) else { return }
+    await Self.promptAndExecute(
+      app: c.app, pane: config.target(c), place: config.place(c), initial: initial,
+      history: { try await self.config.history(c) },
+      remember: { try await self.config.remember(c, $0) },
+      completion: config.completion(c),
+      commandLine: { try self.config.commandLine(c, $0) }
+    )
+  }
+
+  static func promptAndExecute(
+    app: App, pane: PathPane, place: String, initial: String,
+    history: () async throws -> [String],
+    remember: (String) async throws -> Void,
+    completion: CompletionSource,
+    commandLine: (String) throws -> (String, [String], String?)
+  ) async {
     do {
-      let place = self.place(c)
-      let entered = await c.app.inputWithShiftEnter(
-        tr("shell.title"),
-        shiftEnter: tr("shell.bookmark"),
-        message: place,
-        initial: initial,
-        history: try await history(c),
-        complete: { before in
-          let result = try await completeShellWord(before, self.completion(c))
-          return result.map { ($0.before, $0.candidates) }
-        }
+      let entered = await app.inputWithCtrlEnter(
+        tr("shell.title"), ctrlEnter: tr("shell.bookmark"), rows: 4, allowNewlines: true, message: place, initial: initial,
+        history: try await history(),
+        complete: { before in (try await completeShellWord(before, completion)).map { ($0.before, $0.candidates) } }
       )
-      guard let (command, bookmark) = entered, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        return
-      }
-      if bookmark {
-        try CommandBookmarks.add(command)
-      }
-      try await remember(c, command)
-      let (executable, args, workingDirectory) = try commandLine(c, command)
-      _ = await runInTerminal(c.app, "\(place) $ \(command)", executable, args, workingDirectory: workingDirectory)
-      // 実行したコマンドがファイルを作ったり消したりした場合に備える。
-      let pane = target(c)
+      guard let (command, bookmark) = entered, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+      if bookmark { try CommandBookmarks.add(command) }
+      try await remember(command)
+      let (executable, args, workingDirectory) = try commandLine(command)
+      let oneLine = command.replacingOccurrences(of: "\n", with: " ")
+      _ = await runInTerminal(app, "\(place) $ \(oneLine)", executable, args, workingDirectory: workingDirectory)
       await pane.load(focus: pane.current?.name)
-    } catch {
-      await c.app.showError(error)
+    } catch { await app.showError(error) }
+  }
+}
+
+func runLocalShell(_ pane: LocalPane, initial: String = "") async {
+  let dir = pane.dir
+  await ShellCommand.promptAndExecute(
+    app: pane.app, pane: pane, place: dir, initial: initial,
+    history: { await loadShellHistory() }, remember: { try await appendShellHistory($0) },
+    completion: LocalCompletion(dir),
+    commandLine: { let args = shellCommand($0); return (args[0], Array(args.dropFirst()), dir) }
+  )
+}
+
+func LocalShell() -> ShellCommand {
+  func local(_ c: CommandContext) -> LocalPane { (c.pane as? LocalPane) ?? c.workspace.local }
+  return ShellCommand(.init(
+    target: local, place: { local($0).dir },
+    history: { _ in await loadShellHistory() }, remember: { try await appendShellHistory($1) },
+    completion: { LocalCompletion(local($0).dir) },
+    commandLine: { let args = shellCommand($1); return (args[0], Array(args.dropFirst()), local($0).dir) }
+  ))
+}
+
+private func makeRemoteShell(available: @escaping (CommandContext) -> Bool = { _ in true }, pane: @escaping (CommandContext) -> RemotePane) -> ShellCommand {
+  ShellCommand(.init(
+    available: available,
+    target: { pane($0) },
+    place: { let r = pane($0); return "\(r.ssh!.host):\(r.dir)" },
+    history: { let r = pane($0); return r.commandHistory[r.ssh!.host] ?? [] },
+    remember: { c, cmd in
+      let r = pane(c), host = r.ssh!.host
+      r.commandHistory[host] = (r.commandHistory[host] ?? []).filter { $0 != cmd } + [cmd]
+    },
+    completion: { let r = pane($0); return RemoteCompletion(r.ssh!, r.dir) },
+    commandLine: { c, cmd in let r = pane(c); return (r.ssh!.executionPath, try r.ssh!.commandArgs(r.dir, cmd), nil) }
+  ))
+}
+
+func SshShell() -> ShellCommand { makeRemoteShell { $0.pane as! RemotePane } }
+func GitSshShell() -> ShellCommand { makeRemoteShell(available: { ($0.workspace.left as? RemotePane)?.ssh != nil }) { $0.workspace.left as! RemotePane } }
+
+// ---- ローカルログインシェルとヒストリー ----
+
+private nonisolated var loginShell: String { ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/bash" }
+private nonisolated var isZsh: Bool { p.basename(loginShell) == "zsh" }
+private nonisolated var historyFile: String { p.join(homeDir, isZsh ? ".zsh_history" : ".bash_history") }
+private nonisolated let zshExtended = try! Regex(#"^: \d+:\d+;(.*)$"#).matchingSemantics(.unicodeScalar)
+private nonisolated let bashTimestamp = try! Regex(#"^#\d+$"#).matchingSemantics(.unicodeScalar)
+
+nonisolated func shellCommand(_ command: String) -> [String] {
+  isZsh
+    ? [loginShell, "-l", "-o", "aliases", "-c", command]
+    : [p.basename(loginShell) == "bash" ? loginShell : "/bin/bash", "-l", "-O", "expand_aliases", "-c", command]
+}
+
+func loadShellHistory() async -> [String] {
+  guard let data = FileManager.default.contents(atPath: historyFile) else { return [] }
+  let lines = String(decoding: data, as: UTF8.self).split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
+  var commands: [String] = [], pending: String?
+  for raw in lines.map(String.init) {
+    if !isZsh && pending == nil && raw.firstMatch(of: bashTimestamp) != nil { continue }
+    let body = pending != nil ? raw : (isZsh ? (raw.firstMatch(of: zshExtended).flatMap { regexGroup($0, 1) } ?? raw) : raw)
+    let merged = pending.map { "\($0)\n\(body)" } ?? body
+    if isZsh && merged.hasSuffix("\\") {
+      pending = String(merged.dropLast())
+    } else {
+      pending = nil
+      commands.append(merged)
     }
   }
+  if let pending { commands.append(pending) }
+  var seen = Set<String>()
+  return commands.reversed().filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0).inserted }.reversed()
 }
 
-/// ローカルのフォルダーで実行する。右のローカルのタブではそのフォルダーで、Google Drive・Git のタブからは左のフォルダーで実行する。
-/// ヒストリーはこの Mac のシェルのもの（打ったコマンドも追記する）。
-final class LocalShell: ShellCommand {
-  override func target(_ c: CommandContext) -> LocalPane { (c.pane as? LocalPane) ?? c.workspace.local }
-
-  override func place(_ c: CommandContext) -> String { target(c).dir }
-
-  override func history(_ c: CommandContext) async throws -> [String] { await loadShellHistory() }
-
-  override func remember(_ c: CommandContext, _ command: String) async throws { try await appendShellHistory(command) }
-
-  override func completion(_ c: CommandContext) -> CompletionSource { LocalCompletion(place(c)) }
-
-  override func commandLine(_ c: CommandContext, _ command: String) throws -> (String, [String], String?) {
-    let args = shellCommand(command)
-    return (args[0], Array(args.dropFirst()), place(c))
+func appendShellHistory(_ command: String) async throws {
+  let saved = isZsh ? command.replacingOccurrences(of: "\n", with: "\\\n") : command.replacingOccurrences(of: "\n", with: "; ")
+  let line = isZsh ? ": \(Int(Date().timeIntervalSince1970)):0;\(saved)" : saved
+  let fd = open(historyFile, O_WRONLY | O_APPEND | O_CREAT, 0o666)
+  guard fd >= 0 else { throw FileSystemException("Cannot open file: \(String(cString: strerror(errno)))", historyFile) }
+  defer { close(fd) }
+  let bytes = Array("\(line)\n".utf8)
+  guard write(fd, bytes, bytes.count) == bytes.count else {
+    throw FileSystemException("Cannot write file: \(String(cString: strerror(errno)))", historyFile)
   }
-}
-
-/// 接続先の開いているフォルダーで、接続先のログインシェルに実行させる。非対話なので、接続先のヒストリーには残らない。
-/// ↑↓ は、このアプリで接続先ごとに打ったコマンドだけ（どこにも書き込まない）。
-class SshShell: ShellCommand {
-  override func target(_ c: CommandContext) -> SshPane { c.pane as! SshPane }
-
-  private func ssh(_ c: CommandContext) -> Ssh { target(c).ssh! }
-
-  override func place(_ c: CommandContext) -> String { "\(ssh(c).host):\(target(c).dir)" }
-
-  override func history(_ c: CommandContext) async throws -> [String] { target(c).commandHistory[ssh(c).host] ?? [] }
-
-  override func remember(_ c: CommandContext, _ command: String) async throws {
-    let pane = target(c)
-    let host = ssh(c).host
-    var list = pane.commandHistory[host] ?? []
-    if let index = list.firstIndex(of: command) {
-      list.remove(at: index)
-    }
-    list.append(command)
-    pane.commandHistory[host] = list
-  }
-
-  /// 名前は接続先に問い合わせる。コマンド名は接続先の `sh -c` の PATH から探す。
-  override func completion(_ c: CommandContext) -> CompletionSource { RemoteCompletion(ssh(c), target(c).dir) }
-
-  override func commandLine(_ c: CommandContext, _ command: String) throws -> (String, [String], String?) {
-    (ssh(c).executionPath, try ssh(c).commandArgs(target(c).dir, command), nil)
-  }
-}
-
-/// 左が SSH のときの Git のタブのシェル。左の接続先の開いているフォルダーで実行する。
-final class GitSshShell: SshShell {
-  override func available(_ c: CommandContext) -> Bool { c.workspace.sshLeft.ssh != nil }
-
-  override func target(_ c: CommandContext) -> SshPane { c.workspace.sshLeft }
+  fsync(fd)
 }
