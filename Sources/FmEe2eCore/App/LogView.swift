@@ -172,6 +172,25 @@ private func editCommit(_ app: App, _ git: Git, _ root: String, _ hash: String) 
   return true
 }
 
+private func confirmAndPushTag(_ app: App, _ git: Git, _ root: String, tag name: String, defaultRemote: String?) async throws {
+  let remote: String
+  if let defaultRemote {
+    remote = defaultRemote
+  } else {
+    let remotes = try await git.remotes(root)
+    if remotes.isEmpty {
+      await app.showMessage("git push tag", tr("git_commands.push.no_remote"))
+      return
+    }
+    guard let chosen = remotes.count == 1 ? remotes[0] : (await app.askChoice("git push tag", remotes)).map({ remotes[$0] }) else { return }
+    remote = chosen
+  }
+  guard await app.confirm("git push tag", tr("log_view.push_tag.message", ["remote": remote, "name": name]), yes: tr("log_view.push_tag.yes")) else {
+    return
+  }
+  try await runGitInTerminal(app, git, root, ["push", remote, "tag", name])
+}
+
 final class LogView: LogListView {
   init(
     _ app: App, _ close: @escaping (()) -> Void, _ git: Git, _ root: String, _ branch: String,
@@ -220,17 +239,6 @@ final class LogView: LogListView {
     guard !names.isEmpty else { return nil }
     if names.count == 1 { return names[0] }
     return (await app.askChoice(title, names)).map { names[$0] }
-  }
-
-  private func resolvePushRemote() async throws -> String? {
-    if let defaultRemote { return defaultRemote }
-    let remotes = try await git.remotes(root)
-    if remotes.isEmpty {
-      await app.showMessage("git push tag", tr("git_commands.push.no_remote"))
-      return nil
-    }
-    if remotes.count == 1 { return remotes[0] }
-    return (await app.askChoice("git push tag", remotes)).map { remotes[$0] }
   }
 
   override func edit(_ index: Int) async throws {
@@ -285,13 +293,8 @@ final class LogView: LogListView {
   }
 
   override func push(_ index: Int) async throws {
-    guard let name = await pickTag(at: index, title: "git push tag"),
-      let remote = try await resolvePushRemote()
-    else { return }
-    guard await app.confirm("git push tag", tr("log_view.push_tag.message", ["remote": remote, "name": name]), yes: tr("log_view.push_tag.yes")) else {
-      return
-    }
-    try await runGitInTerminal(app, git, root, ["push", remote, "tag", name])
+    guard let name = await pickTag(at: index, title: "git push tag") else { return }
+    try await confirmAndPushTag(app, git, root, tag: name, defaultRemote: defaultRemote)
   }
 
   override func openRange(_ first: Int, _ last: Int) async throws {
@@ -315,20 +318,25 @@ final class LogView: LogListView {
 }
 
 final class TagView: LogListView {
-  init(_ app: App, _ close: @escaping (()) -> Void, _ git: Git, _ root: String, _ tags: [GitTag]) {
-    self.git = git; self.root = root; self.tags = tags
+  init(_ app: App, _ close: @escaping (()) -> Void, _ git: Git, _ root: String, _ tags: [GitTag], remote: String? = nil) {
+    self.git = git; self.root = root; self.tags = tags; self.defaultRemote = remote
     super.init(app, close, "git tag")
   }
 
-  let git: Git, root: String
+  let git: Git, root: String, defaultRemote: String?
   var tags: [GitTag]
   private var nameWidth: Int { min(24, tags.map { textWidth($0.name) }.max() ?? 0) }
 
   override var heading: String { tr("log_view.heading_tags", ["title": title, "count": tags.count]) }
   override var length: Int { tags.count }
   override var markable: Bool { true }
-  override var deletable: Bool { true }
+  override var deletable: Bool { !tags.isEmpty }
+  override var pushable: Bool { !tags.isEmpty }
   override var empty: String { tr("log_view.empty.tags") }
+
+  override func push(_ index: Int) async throws {
+    try await confirmAndPushTag(app, git, root, tag: tags[index].name, defaultRemote: defaultRemote)
+  }
 
   override func delete(_ indices: [Int]) async throws {
     let names = indices.map { tags[$0].name }

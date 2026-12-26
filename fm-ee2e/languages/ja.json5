@@ -628,6 +628,15 @@
       ],
       abort_yes: "やめる",
     },
+    // git rebase
+    rebase: {
+      no_branches: "リベース先の手元のブランチがありません。",
+      abort_message: [
+        "リベースをやめて、リベースする前の状態に戻します。",
+        "コンフリクトを直した内容も捨てます。取り戻せません。",
+      ],
+      abort_yes: "やめる",
+    },
     force_push: {
       branch: "「{branch}」",
       message: [
